@@ -1,10 +1,13 @@
 import asyncio
+import base64
 from concurrent.futures import Future
+import io
 import json
 import math
 import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
+import zipfile
 
 import pytest
 from rclpy.time import Time
@@ -47,6 +50,7 @@ def make_backend():
     backend.transport = FakeTransport()
     backend.robot_model = FakeModelProvider()
     backend.robot_description = None
+    backend.robot_description_topic = '/robot/robot_description'
     backend.live_point_cloud = None
     backend.tf_frames = Mock()
     backend.tf_observation = Mock()
@@ -507,6 +511,36 @@ def test_cartesian_target_reset_routes_to_ik_bridge():
     }
 
 
+def test_reference_frame_command_routes_to_real_robot_adapter():
+    backend = make_backend()
+    websocket = FakeWebSocket()
+    backend.robot.is_real = True
+    backend.robot.set_reference_frame = AsyncMock(return_value={
+        'accepted': True,
+        'result': {'mode': 'cartesian_tcp', 'frame_id': 'camera_link'},
+    })
+
+    send(backend, websocket, {
+        'request_id': 'frame-1',
+        'payload': {
+            'name': 'teleoperation.set_reference_frame',
+            'mode': 'cartesian_tcp',
+            'frame_id': 'camera_link',
+        },
+    })
+
+    backend.robot.set_reference_frame.assert_awaited_once_with({
+        'name': 'teleoperation.set_reference_frame',
+        'mode': 'cartesian_tcp',
+        'frame_id': 'camera_link',
+    })
+    response = json.loads(websocket.messages[0])
+    assert response['type'] == 'ack'
+    assert response['request_id'] == 'frame-1'
+    assert response['payload']['accepted'] is True
+    assert response['payload']['result']['frame_id'] == 'camera_link'
+
+
 def test_disconnect_cancels_clients_tf_observations():
     backend = make_backend()
     websocket = FakeWebSocket()
@@ -783,6 +817,85 @@ def test_model_download_sends_ack_then_chunks():
 
     assert json.loads(websocket.messages[0])['type'] == 'ack'
     assert json.loads(websocket.messages[1])['type'] == 'robot_model_chunk'
+
+
+@pytest.mark.parametrize('name', ['robot.model.get', 'robot.model.download'])
+def test_real_model_commands_wait_for_description(name):
+    backend = make_backend()
+    backend.robot.is_real = True
+    backend.robot_model = None
+    websocket = FakeWebSocket()
+
+    send(backend, websocket, {'request_id': 'model', 'payload': {'name': name}})
+
+    response = json.loads(websocket.messages[0])
+    assert response['request_id'] == 'model'
+    assert response['payload']['accepted'] is False
+    assert response['payload']['error']['code'] == 'robot_model_unavailable'
+
+
+def test_real_description_provides_updated_model_and_download(tmp_path):
+    backend = make_backend()
+    backend.robot.is_real = True
+    backend.robot_model = None
+    backend._robot_model_root = tmp_path
+    backend.get_parameter = lambda name: SimpleNamespace(value={
+        'robot_model_max_size_bytes': 100000,
+        'robot_model_chunk_size': 100,
+    }[name])
+    websocket = FakeWebSocket()
+
+    backend._on_robot_description(SimpleNamespace(data='<robot name="first"/>'))
+    send(backend, websocket, {'request_id': 'first', 'payload': {'name': 'robot.model.get'}})
+    first = json.loads(websocket.messages[-1])['payload']['result']['model_id']
+    backend._on_robot_description(SimpleNamespace(data='<robot name="second"/>'))
+    send(backend, websocket, {'request_id': 'second', 'payload': {'name': 'robot.model.download'}})
+
+    response = json.loads(websocket.messages[1])
+    assert response['payload']['accepted'] is True
+    assert response['payload']['result']['model_id'] != first
+    chunks = [json.loads(raw)['payload'] for raw in websocket.messages[2:]]
+    assert all(chunk['model_id'] == response['payload']['result']['model_id'] for chunk in chunks)
+    data = b''.join(base64.b64decode(chunk['data']) for chunk in chunks)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        assert b'name="second"' in archive.read('robot.urdf')
+
+
+def test_real_empty_description_clears_previous_model():
+    backend = make_backend()
+    backend.robot_description = '<robot/>'
+    backend.get_logger = lambda: Mock()
+    websocket = FakeWebSocket()
+
+    backend._on_robot_description(SimpleNamespace(data=''))
+    send(backend, websocket, {'request_id': 'model', 'payload': {'name': 'robot.model.get'}})
+
+    assert backend.robot_description is None
+    assert json.loads(websocket.messages[0])['payload']['error']['code'] == 'robot_model_unavailable'
+
+
+def test_invalid_real_description_is_reported_in_ack(tmp_path):
+    backend = make_backend()
+    backend._robot_model_root = tmp_path
+    backend.get_parameter = lambda name: SimpleNamespace(value=100000)
+    websocket = FakeWebSocket()
+
+    backend._on_robot_description(SimpleNamespace(data='<robot>'))
+    send(backend, websocket, {'request_id': 'model', 'payload': {'name': 'robot.model.get'}})
+
+    assert json.loads(websocket.messages[0])['payload']['error']['code'] == 'robot_model_error'
+
+
+def test_model_errors_are_reported_in_ack():
+    backend = make_backend()
+    backend.robot_model.manifest = Mock(side_effect=FileNotFoundError('missing mesh'))
+    websocket = FakeWebSocket()
+
+    send(backend, websocket, {'request_id': 'model', 'payload': {'name': 'robot.model.get'}})
+
+    response = json.loads(websocket.messages[0])
+    assert response['request_id'] == 'model'
+    assert response['payload']['error'] == {'code': 'robot_model_error', 'message': 'missing mesh'}
 
 
 def test_shutdown_timeout_still_stops_loop_and_destroys_node(monkeypatch):

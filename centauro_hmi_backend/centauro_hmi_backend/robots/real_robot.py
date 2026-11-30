@@ -1,3 +1,4 @@
+import asyncio
 import math
 import threading
 import time
@@ -5,6 +6,7 @@ import time
 from control_msgs.msg import JointJog
 from geometry_msgs.msg import Twist, TwistStamped
 from rclpy.parameter_client import AsyncParameterClient
+from rclpy.parameter import Parameter
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool, Float32, Int32
 from std_srvs.srv import Trigger
@@ -12,7 +14,6 @@ from std_srvs.srv import Trigger
 from ..base_motion import parse_base_joystick
 
 
-JOINT_NAMES = ["shoulder_pan", "shoulder_lift", "elbow", "wrist_1", "wrist_2", "wrist_3"]
 ROBOT_JOINT_NAMES = [
     "robot_arm_elbow_joint",
     "robot_arm_shoulder_lift_joint",
@@ -21,6 +22,8 @@ ROBOT_JOINT_NAMES = [
     "robot_arm_wrist_2_joint",
     "robot_arm_wrist_3_joint",
 ]
+JOINT_ORDER = (2, 1, 0, 3, 4, 5)
+JOINT_NAMES = [ROBOT_JOINT_NAMES[index] for index in JOINT_ORDER]
 TELEOPERATION_MODE_NAMES = {
     -1: "unknown",
     0: "cartesian_tcp",
@@ -32,7 +35,6 @@ TELEOPERATION_MODE_NAMES = {
 class RobotnikTeleoperationRobot:
     """HMI adapter for the robotnik_servo teleoperation node's ROS interface."""
 
-    supports_robot_model = False
     is_real = True
 
     def __init__(self, node, command_timeout_sec, joint_states_topic,
@@ -49,6 +51,9 @@ class RobotnikTeleoperationRobot:
         self.speed_percentage = 0.0
         self._teleoperation_speed_loaded = False
         self._teleoperation_speed_request_pending = False
+        self._tcp_frame_id = "robot_arm_tool0"
+        self._base_frame_id = "robot_arm_base_link"
+        self._reference_frame_update_pending = False
         self._speed_was_set_by_hmi = False
         self._teleoperation_parameter_client = parameter_client or AsyncParameterClient(
             node, teleoperation_node_name
@@ -98,36 +103,42 @@ class RobotnikTeleoperationRobot:
         self._disable_client = node.create_client(
             Trigger, "/robot/arm/servo/disable_arm_teleoperation"
         )
-        self._request_teleoperation_speed_parameter()
+        self._request_teleoperation_parameters()
 
-    def _request_teleoperation_speed_parameter(self):
+    def _request_teleoperation_parameters(self):
         if self._teleoperation_speed_loaded or self._teleoperation_speed_request_pending:
             return
         if not self._teleoperation_parameter_client.services_are_ready():
             return
         try:
-            future = self._teleoperation_parameter_client.get_parameters(["default_velocity_percentage"])
+            future = self._teleoperation_parameter_client.get_parameters([
+                "default_velocity_percentage", "ee_frame_id", "planning_frame_id",
+            ])
         except Exception as exc:
             self.last_status_reason = f"teleoperation_parameter_error:{exc}"
             return
         self._teleoperation_speed_request_pending = True
-        future.add_done_callback(self._teleoperation_speed_parameter_complete)
+        future.add_done_callback(self._teleoperation_parameters_complete)
 
-    def _teleoperation_speed_parameter_complete(self, future):
+    def _teleoperation_parameters_complete(self, future):
         with self._lock:
             self._teleoperation_speed_request_pending = False
             try:
                 response = future.result()
-                if len(response.values) != 1:
-                    raise ValueError("expected one parameter result")
+                if len(response.values) != 3:
+                    raise ValueError("expected speed and reference-frame parameters")
                 fraction = float(response.values[0].double_value)
                 if not math.isfinite(fraction) or not 0.0 <= fraction <= 1.0:
                     raise ValueError("default_velocity_percentage must be between 0.0 and 1.0")
+                tcp_frame_id = self._validate_frame_id(response.values[1].string_value)
+                base_frame_id = self._validate_frame_id(response.values[2].string_value)
             except Exception as exc:
                 self.last_status_reason = f"teleoperation_parameter_error:{exc}"
                 return
 
             self._teleoperation_speed_percentage = fraction * 100.0
+            self._tcp_frame_id = tcp_frame_id
+            self._base_frame_id = base_frame_id
             self._teleoperation_speed_loaded = True
             if not self._speed_was_set_by_hmi:
                 self.speed_percentage = self._teleoperation_speed_percentage
@@ -139,6 +150,13 @@ class RobotnikTeleoperationRobot:
     @staticmethod
     def _rejected(code, message):
         return {"accepted": False, "error": {"code": code, "message": message}}
+
+    @staticmethod
+    def _validate_frame_id(frame_id):
+        if (not isinstance(frame_id, str) or not frame_id or frame_id.startswith("/")
+                or any(character.isspace() for character in frame_id)):
+            raise ValueError("frame_id must be non-empty, without whitespace or a leading slash")
+        return frame_id
 
     @staticmethod
     def _direction(value):
@@ -170,6 +188,108 @@ class RobotnikTeleoperationRobot:
         self._mode_pub.publish(msg)
         return {"accepted": True}
 
+    async def set_reference_frame(self, payload):
+        mode = payload.get("mode")
+        parameter_names = {
+            "tcp": "ee_frame_id",
+            "cartesian_tcp": "ee_frame_id",
+            "base": "planning_frame_id",
+            "cartesian_base": "planning_frame_id",
+        }
+        parameter_name = parameter_names.get(mode.lower()) if isinstance(mode, str) else None
+        if parameter_name is None:
+            return self._rejected(
+                "invalid_reference_frame",
+                "mode must be cartesian_tcp or cartesian_base",
+            )
+        try:
+            frame_id = self._validate_frame_id(payload.get("frame_id"))
+        except ValueError as exc:
+            return self._rejected("invalid_reference_frame", str(exc))
+
+        with self._lock:
+            if self.deadman or self.freedrive or self._motion_active:
+                return self._rejected(
+                    "teleoperation_active",
+                    "Release deadman and disable freedrive before changing a reference frame",
+                )
+            if self._reference_frame_update_pending:
+                return self._rejected(
+                    "reference_frame_update_busy",
+                    "A reference-frame update is already pending",
+                )
+            if not self._teleoperation_parameter_client.services_are_ready():
+                return self._rejected(
+                    "teleoperation_parameter_unavailable",
+                    "Teleoperation parameter services are not available",
+                )
+            try:
+                future = self._teleoperation_parameter_client.set_parameters([
+                    Parameter(parameter_name, value=frame_id),
+                ])
+            except (RuntimeError, TypeError) as exc:
+                return self._rejected("reference_frame_update_failed", str(exc))
+            self._reference_frame_update_pending = True
+
+        loop = asyncio.get_running_loop()
+        completion = loop.create_future()
+
+        def finish_update(done):
+            error = done.exception()
+            if error is not None:
+                loop.call_soon_threadsafe(
+                    self._complete_reference_frame_update,
+                    completion, parameter_name, frame_id, None, str(error),
+                )
+            else:
+                response = done.result()
+                loop.call_soon_threadsafe(
+                    self._complete_reference_frame_update,
+                    completion, parameter_name, frame_id, response, None,
+                )
+
+        future.add_done_callback(finish_update)
+        try:
+            accepted, error = await asyncio.wait_for(
+                asyncio.shield(completion), timeout=2.0,
+            )
+        except asyncio.TimeoutError:
+            return self._rejected(
+                "reference_frame_update_timeout",
+                "Timed out waiting for the teleoperation parameter update",
+            )
+        if not accepted:
+            return self._rejected("reference_frame_update_failed", error)
+        return {
+            "accepted": True,
+            "result": {"mode": mode, "frame_id": frame_id},
+        }
+
+    def _complete_reference_frame_update(
+        self, completion, parameter_name, frame_id, response, error,
+    ):
+        accepted = False
+        if error is None:
+            results = getattr(response, "results", [])
+            if len(results) != 1:
+                error = "Expected one parameter update result"
+            elif not results[0].successful:
+                error = results[0].reason or "Parameter update was rejected"
+            else:
+                accepted = True
+
+        with self._lock:
+            self._reference_frame_update_pending = False
+            if accepted:
+                if parameter_name == "ee_frame_id":
+                    self._tcp_frame_id = frame_id
+                else:
+                    self._base_frame_id = frame_id
+                self.last_status_reason = "reference_frame_changed"
+
+        if not completion.done():
+            completion.set_result((accepted, error))
+
     def _publish_speed_update(self):
         if not self._teleoperation_speed_loaded or not self.enabled or self.freedrive:
             self._pending_speed_update = True
@@ -195,10 +315,10 @@ class RobotnikTeleoperationRobot:
 
     def _request_teleoperation(self, enable):
         if enable and not self._teleoperation_speed_loaded:
-            self._request_teleoperation_speed_parameter()
+            self._request_teleoperation_parameters()
             return self._rejected(
                 "teleoperation_parameter_unavailable",
-                "teleoperation node default_velocity_percentage has not been read",
+                "teleoperation node parameters have not been read",
             )
         client = self._enable_client if enable else self._disable_client
         if not client.service_is_ready():
@@ -242,9 +362,8 @@ class RobotnikTeleoperationRobot:
                 return
             robot_positions = [float(positions[name]) for name in ROBOT_JOINT_NAMES]
             robot_velocities = [float(velocities.get(name, 0.0)) for name in ROBOT_JOINT_NAMES]
-            reorder = (2, 1, 0, 3, 4, 5)
-            self._positions = [robot_positions[index] for index in reorder]
-            self._velocities = [robot_velocities[index] for index in reorder]
+            self._positions = [robot_positions[index] for index in JOINT_ORDER]
+            self._velocities = [robot_velocities[index] for index in JOINT_ORDER]
             self._feedback_available = True
 
     def _teleoperation_mode_state_callback(self, msg):
@@ -268,7 +387,7 @@ class RobotnikTeleoperationRobot:
                 return result
             msg = JointJog()
             msg.joint_names = list(ROBOT_JOINT_NAMES)
-            msg.velocities = [hmi_values[index] for index in (2, 1, 0, 3, 4, 5)]
+            msg.velocities = [hmi_values[index] for index in JOINT_ORDER]
             self._joint_pub.publish(msg)
             self._motion_kind = "joint"
             self._motion_active = True
@@ -289,8 +408,21 @@ class RobotnikTeleoperationRobot:
         except (TypeError, ValueError) as exc:
             return self._rejected("invalid_cartesian_jog", str(exc))
         if self.enabled and self.deadman and not self.freedrive:
-            frame_id = str(payload.get("frame_id", "robot_arm_base_link"))
-            mode = "tcp" if frame_id in ("robot_arm_tool0", "tool0", "tcp") else "base"
+            try:
+                frame_id = self._validate_frame_id(
+                    payload.get("frame_id", self._base_frame_id)
+                )
+            except ValueError as exc:
+                return self._rejected("invalid_cartesian_jog", str(exc))
+            if frame_id in (self._tcp_frame_id, "tool0", "tcp"):
+                mode = "tcp"
+            elif frame_id in (self._base_frame_id, "base"):
+                mode = "base"
+            else:
+                return self._rejected(
+                    "invalid_cartesian_jog",
+                    "frame_id must match the selected TCP or base reference frame",
+                )
             result = self._set_mode(mode)
             if not result["accepted"]:
                 return result
@@ -339,7 +471,13 @@ class RobotnikTeleoperationRobot:
                 self._publish_zero_motion()
                 return self._request_teleoperation(False)
             if name == "teleoperation.deadman":
-                self.deadman = bool(payload.get("active", False))
+                active = bool(payload.get("active", False))
+                if active and self._reference_frame_update_pending:
+                    return self._rejected(
+                        "reference_frame_update_busy",
+                        "Wait for the reference-frame update before enabling deadman",
+                    )
+                self.deadman = active
                 self._publish_bool(self._deadman_pub, self.deadman)
                 self.last_deadman = time.monotonic()
                 if not self.deadman:
@@ -349,7 +487,13 @@ class RobotnikTeleoperationRobot:
                     self.last_status_reason = "deadman_active"
                 return {"accepted": True}
             if name == "teleoperation.freedrive":
-                self.freedrive = bool(payload.get("active", False))
+                active = bool(payload.get("active", False))
+                if active and self._reference_frame_update_pending:
+                    return self._rejected(
+                        "reference_frame_update_busy",
+                        "Wait for the reference-frame update before enabling freedrive",
+                    )
+                self.freedrive = active
                 self._publish_bool(self._freedrive_pub, self.freedrive)
                 self.last_freedrive_command = time.monotonic()
                 if self.freedrive:
@@ -358,6 +502,11 @@ class RobotnikTeleoperationRobot:
                 return {"accepted": True}
             if name == "teleoperation.set_mode":
                 return self._set_mode(payload.get("mode", self.mode))
+            if name == "teleoperation.set_reference_frame":
+                return self._rejected(
+                    "async_command_required",
+                    "Use the WebSocket interface to change teleoperation reference frames",
+                )
             if name == "teleoperation.set_speed":
                 try:
                     percentage = float(payload.get("percentage", self.speed_percentage))
@@ -381,7 +530,7 @@ class RobotnikTeleoperationRobot:
 
     def tick(self, dt):
         del dt
-        self._request_teleoperation_speed_parameter()
+        self._request_teleoperation_parameters()
         now = time.monotonic()
         with self._lock:
             if self.deadman and now - self.last_deadman > self.command_timeout_sec:

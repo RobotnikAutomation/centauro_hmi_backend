@@ -61,11 +61,12 @@ class RobotModelProvider:
     """Builds and caches a distributable URDF model bundle."""
 
     def __init__(self, model_root, max_size_bytes=50 * 1024 * 1024, chunk_size=64 * 1024,
-                 robot_description=None):
+                 robot_description=None, model_name=None):
         self.model_root = Path(model_root)
         self.max_size_bytes = int(max_size_bytes)
         self.chunk_size = int(chunk_size)
         self.robot_description = robot_description
+        self.model_name = model_name
         self._cache = {}
         self._manifest = None
 
@@ -120,7 +121,7 @@ class RobotModelProvider:
             )
 
         model_hash = hashlib.sha256(bundle_data).hexdigest()
-        model_name = 'rbkairos-plus' if self.robot_description is not None else 'mock-arm'
+        model_name = self.model_name or ('rbkairos-plus' if self.robot_description is not None else 'mock-arm')
         model_id = f'{model_name}-{model_hash[:16]}'
         self._cache[model_id] = bundle_data
         self._manifest = {

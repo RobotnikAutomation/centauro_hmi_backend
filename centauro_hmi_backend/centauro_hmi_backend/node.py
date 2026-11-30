@@ -4,6 +4,7 @@ import json
 import math
 import os
 import threading
+import xml.etree.ElementTree as ET
 from ament_index_python.packages import get_package_share_directory
 
 import rclpy
@@ -76,6 +77,7 @@ class HmiBackend(Node):
         self.declare_parameter('command_timeout_sec', 0.5)
         self.declare_parameter('initial_speed_percentage', 25.0)
         self.declare_parameter('robot.joint_states_topic', '/robot/joint_states')
+        self.declare_parameter('robot.description_topic', ROBOT_DESCRIPTION_TOPIC)
         self.declare_parameter('robot.base_cmd_vel_topic', '/robot/pad_teleop/cmd_vel')
         self.declare_parameter('robot.pad_model', os.environ.get('JOY_CONFIG') or 'ps5')
         self.declare_parameter('robot.teleoperation_node_name', '/robot/arm_teleoperation_node')
@@ -165,8 +167,14 @@ class HmiBackend(Node):
                     for parameter_name in status_parameter_names
                 },
             )
+        self.lock = threading.Lock()
         self.robot_model = None
         self.robot_description = None
+        self.robot_description_topic = (
+            ROBOT_DESCRIPTION_TOPIC if robot_type == 'mock'
+            else str(self.get_parameter('robot.description_topic').value)
+        )
+        self._robot_model_root = get_package_share_directory('centauro_hmi_backend')
         if robot_type == 'mock':
             self.robot_description = load_mock_robot_description()
             self.robot_description_pub = self.create_publisher(
@@ -175,17 +183,21 @@ class HmiBackend(Node):
             )
             self.robot_description_pub.publish(String(data=self.robot_description))
             self.robot_model = RobotModelProvider(
-                get_package_share_directory('centauro_hmi_backend'),
+                self._robot_model_root,
                 self.get_parameter('robot_model_max_size_bytes').value,
                 self.get_parameter('robot_model_chunk_size').value,
                 robot_description=self.robot_description,
+            )
+        else:
+            self.robot_description_sub = self.create_subscription(
+                String, self.robot_description_topic, self._on_robot_description,
+                QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
             )
         self.command_pub = self.create_subscription(String, '/centauro/hmi/command', self.ros_command, 10)
         self.joint_pub = self.create_publisher(JointState, '/joint_states', 10)
         self.state_pub = self.create_publisher(String, '/centauro/hmi/state', 10)
         self.event_pub = self.create_publisher(String, '/centauro/hmi/events', 10)
         self.planned_path_pub = self.create_publisher(Marker, '/centauro/hmi/planned_tool_path', 10)
-        self.lock = threading.Lock()
         self.inbound_stats = InboundStats()
         self._last_teleoperation_status = None
         self._last_real_robot_status = None
@@ -244,6 +256,23 @@ class HmiBackend(Node):
             self.create_timer(stats_period, self.log_inbound_stats)
         self.get_logger().info(f'Iniciando backend con robot {robot_type} en ws://{self.transport.host}:{self.transport.port}')
 
+    def _on_robot_description(self, msg):
+        with self.lock:
+            if msg.data == self.robot_description:
+                return
+            self.robot_description = msg.data or None
+            self.robot_model = (
+                RobotModelProvider(
+                    self._robot_model_root,
+                    self.get_parameter('robot_model_max_size_bytes').value,
+                    self.get_parameter('robot_model_chunk_size').value,
+                    robot_description=msg.data,
+                    model_name='robot',
+                ) if msg.data else None
+            )
+        if not msg.data:
+            self.get_logger().warning('Received an empty robot description')
+
     def _run_loop(self):
         asyncio.set_event_loop(self.loop)
         try:
@@ -283,11 +312,13 @@ class HmiBackend(Node):
             f'Cliente WebSocket conectado: {websocket.remote_address}; '
             f'clientes={len(self.transport.clients)}'
         )
-        if self.robot_description is not None:
+        with self.lock:
+            robot_description = self.robot_description
+        if robot_description is not None:
             await self.transport.send_to_client(
                 websocket, encode(message('robot_description', {
-                    'topic': ROBOT_DESCRIPTION_TOPIC,
-                    'data': self.robot_description,
+                    'topic': self.robot_description_topic,
+                    'data': robot_description,
                 }))
             )
         if self.real_status is not None:
@@ -353,18 +384,28 @@ class HmiBackend(Node):
                 raise TypeError('payload debe ser un objeto JSON')
             name = payload.get('name') or data.get('name')
             if not name: raise ValueError('payload.name es obligatorio')
-            if name in ('robot.model.get', 'robot.model.download') and not getattr(self.robot, 'supports_robot_model', True):
-                command_result = {
-                    'accepted': False,
-                    'error': {'code': 'unsupported_command', 'message': 'robot model is not available from the real teleoperation adapter'},
-                }
-            elif name == 'robot.model.get':
-                command_result = {'accepted': True, 'result': self.robot_model.manifest()}
-            elif name == 'robot.model.download':
-                manifest = self.robot_model.manifest()
-                self.robot_model.bundle()
-                command_result = {'accepted': True, 'result': manifest}
-                model_chunks = self.robot_model.chunks()
+            if name in ('robot.model.get', 'robot.model.download'):
+                with self.lock:
+                    robot_model = self.robot_model
+                if robot_model is None:
+                    command_result = {
+                        'accepted': False,
+                        'error': {
+                            'code': 'robot_model_unavailable',
+                            'message': f'Waiting for robot description on {self.robot_description_topic}',
+                        },
+                    }
+                else:
+                    try:
+                        manifest = robot_model.manifest()
+                        if name == 'robot.model.download':
+                            model_chunks = robot_model.chunks()
+                        command_result = {'accepted': True, 'result': manifest}
+                    except (OSError, ValueError, LookupError, ET.ParseError) as exc:
+                        command_result = {
+                            'accepted': False,
+                            'error': {'code': 'robot_model_error', 'message': str(exc)},
+                        }
             elif name == 'arm.cartesian_target':
                 ik_bridge = getattr(self, 'ik_bridge', None)
                 if ik_bridge is None:
@@ -402,6 +443,18 @@ class HmiBackend(Node):
                     payload, data.get('request_id'), websocket)
             elif name == 'tf.cancel':
                 command_result = self.tf_observation.cancel(payload, websocket)
+            elif name == 'teleoperation.set_reference_frame':
+                set_reference_frame = getattr(self.robot, 'set_reference_frame', None)
+                if set_reference_frame is None:
+                    command_result = {
+                        'accepted': False,
+                        'error': {
+                            'code': 'unsupported_command',
+                            'message': 'Reference-frame updates require real robot mode',
+                        },
+                    }
+                else:
+                    command_result = await set_reference_frame(payload)
             else:
                 with self.lock:
                     command_result = self.robot.command(name, payload)

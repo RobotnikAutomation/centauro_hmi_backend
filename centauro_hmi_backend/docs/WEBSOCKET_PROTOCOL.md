@@ -111,6 +111,7 @@ this stream, logs the error, and broadcasts `type: "error"` with
 | — | `teleoperation.enable` | — | `ack`, with `accepted: true/false`. | Enables the teleoperation session if the robot's state and safety conditions allow it; it can then accept deadman and jog commands. It has no equivalent H2B ID in the Excel spreadsheet. |
 | H2B-001 | `teleoperation.disable` | — | `ack`, with `accepted: true/false`. | Disables teleoperation, revokes deadman authorization, and stops any active jog. |
 | H2B-005 | `teleoperation.set_mode` | `mode: string` | `ack`, with `accepted: true/false`. | Changes the teleoperation mode used to interpret subsequent commands. |
+| — | `teleoperation.set_reference_frame` | `mode: "cartesian_tcp" \| "cartesian_base"`, `frame_id: string` | `ack`, with `accepted: true/false`; success returns the selected mode and frame. | In real mode, updates the Servo `ee_frame_id` (TCP) or `planning_frame_id` (base) ROS parameter. Requires deadman released, freedrive inactive, and no active jog; the Servo applies the change in its next control-loop update. |
 | H2B-006 | `teleoperation.set_speed` | `percentage: number` | `ack`, with `accepted: true/false`. | Updates the maximum speed limit applicable to teleoperation movements. |
 | H2B-008 | `arm.plan_to_pose` | `operation_id: string`, `pose: object`, `frame_id: string`, optional `speed_percentage: number` | `ack`, with `accepted: true/false` and `operation_id`. | Starts planning a trajectory to the target pose without moving the robot. |
 | H2B-015 | `arm.plan_to_joint_configuration` | `operation_id: string`, `positions: [q0, q1, q2, q3, q4, q5]` | `ack`, with `accepted: true/false` and `operation_id`. | Starts planning a trajectory to a joint configuration without moving the robot. |
@@ -261,11 +262,33 @@ backend only responds with `error` if it cannot process them.
 | --- | --- | --- | --- | --- | --- |
 | H2B-002 | `teleoperation.deadman` | `active: boolean` | **10 Hz** recommended; the interval must always be less than `0.5 s`. | Maintains the operator's motion authorization while `active` is `true`. | After `0.5 s` by default, revokes authorization, stops motion, and emits `teleoperation_status` with `active: false` and `reason: "deadman_timeout"`. |
 | H2B-003 | `arm.joint_jog` | `velocities: [v0, v1, v2, v3, v4, v5]` | **10 Hz** while moving. | Requests velocities for each joint, subject to limits and safety constraints. | After `0.5 s` by default, sets joint velocities to zero. The session and deadman remain active if deadman messages continue to arrive. |
-| H2B-004 | `arm.cartesian_jog` | `frame_id: string`, `twist: {"linear": [x, y, z], "angular": [rx, ry, rz]}` | **10 Hz** while moving. | Requests a Cartesian velocity relative to the specified frame, subject to limits and safety constraints. | After `0.5 s` by default, sets velocities to zero. The session and deadman remain active if deadman messages continue to arrive. |
+| H2B-004 | `arm.cartesian_jog` | `frame_id: string`, `twist: {"linear": [x, y, z], "angular": [rx, ry, rz]}` | **10 Hz** while moving. | Requests a Cartesian velocity relative to the selected TCP or base frame. Use `teleoperation.set_reference_frame` to change those frame names; the requested frame must match one of the selected frames. | After `0.5 s` by default, sets velocities to zero. The session and deadman remain active if deadman messages continue to arrive. |
 | — | `base.joystick` | `twist: {"linear": [x, y, 0], "angular": [0, 0, yaw]}` | Periodically while controlling the base; interval must remain below `command_timeout_sec`. | Scales normalized planar axes. Real mode publishes `geometry_msgs/Twist` to `/robot/pad_teleop/cmd_vel`; mock mode integrates planar motion and broadcasts `base_link -> sim_base`. Both run at `base_cmd_vel_hz` (100 Hz by default). | Real mode publishes zero velocity; mock mode holds the last pose until fresh joystick input arrives. |
 | H2B-007 | `teleoperation.freedrive` | `active: boolean` | **10 Hz** while `active` is `true`; the interval must always be less than `0.5 s`. | Keeps freedrive active while the periodic command continues to arrive and `active` is `true`. | After `0.5 s` by default, disables freedrive and emits `teleoperation_status` with `freedrive: false` and `reason: "freedrive_timeout"`. |
 | — | `arm.cartesian_target` | `pose: {"position": [x, y, z], "orientation": [qx, qy, qz, qw]}`, optional `frame_id: string` (default `ik.base_frame`) | Periodically while following; interval must remain below `command_timeout_sec`. | Broadcasts the pose as TF `ik.target_frame` and keeps a continuous goal on the `cartesian_kinematics_for_hmi_teleoperation` IK action server. IK solutions are streamed back as `ik_solution`. Does not move the robot. | After `0.5 s` by default, cancels the IK goal; a final `ik_solution` is emitted. |
 | — | `arm.cartesian_target.reset` | None | Once per reset request. | Snapshots `ik.tcp_frame` in `ik.base_frame`, broadcasts that pose as `ik.target_frame`, and starts or updates the continuous IK goal. Emits `cartesian_target_reset` when the snapshot and target update complete. Does not move the robot. | The IK goal is canceled after `command_timeout_sec` unless fresh Cartesian target commands arrive. |
+
+Set a reference frame in real mode with a one-shot command. Valid frame names
+are non-empty and contain neither whitespace nor a leading slash. The named
+frame must also be available in TF to MoveIt Servo.
+
+```json
+{
+  "type": "command",
+  "request_id": "frame-001",
+  "payload": {
+    "name": "teleoperation.set_reference_frame",
+    "mode": "cartesian_tcp",
+    "frame_id": "robot_arm_tool0"
+  }
+}
+```
+
+Use `"mode": "cartesian_base"` to update `planning_frame_id` instead. These
+requests update the running Servo node's ROS parameter; they do not rewrite
+the startup YAML file. The update is rejected while deadman, freedrive, or a jog is active, and the
+acknowledgement is sent after the ROS parameter service
+accepts it.
 
 Joint jog example:
 
@@ -327,6 +350,13 @@ Messages emitted by the backend use the same JSON envelope
 | — | `ik_solution` | For each IK solution while `arm.cartesian_target` is active, plus one final message when the goal ends. | `final: boolean`, `joint_names` (ROS joint names), `positions`; non-final messages add `position_error` [m], `orientation_error` [rad], `joint_delta_norm`; final messages add `success` and `message`. |
 | B2H-004 | `tool_camera` | Mock WebSocket and real modes send the newest received frame per stream, at most once per telemetry tick. Mock WebRTC mode emits no camera messages on this socket. | `stream_id`, per-stream `sequence`, `topic`, `encoding: "base64"`, `format: "ros_image"`, raw pixel `data`, `image_encoding`, `width`, `height`, `step`, `is_bigendian`, and source `timestamp`. |
 
+In real mode, telemetry `joint_names` contains `robot_arm_shoulder_pan_joint`,
+`robot_arm_shoulder_lift_joint`, `robot_arm_elbow_joint`,
+`robot_arm_wrist_1_joint`, `robot_arm_wrist_2_joint`, and
+`robot_arm_wrist_3_joint`, in that order. Positions and velocities follow the
+same order. The backend's `/joint_states` output uses these names too, after
+the first valid feedback sample. Mock mode retains its short joint names.
+
 In real mode, `telemetry.payload.teleoperation.mode` and
 `teleoperation_status.payload.mode` are updated from
 `/robot/arm/servo/teleoperation_mode/state`. The ROS integer values map to
@@ -376,13 +406,16 @@ Mock mode sends a `robot_description` message immediately on every connection
 {"type":"robot_description","timestamp":1730000001.0,"payload":{"topic":"/robot/robot_description","data":"<?xml version=\"1.0\"?><robot name=\"rbkairos_plus\">...</robot>"}}
 ```
 
-`data` is the expanded RB-KAIROS+ URDF from `robotnik_description`, with
+In mock mode, `data` is the expanded RB-KAIROS+ URDF from `robotnik_description`, with
 `namespace:=robot`, `prefix:=robot_`, and the default UR10e arm. It is identical
 to the `std_msgs/msg/String.data` published on `/robot/robot_description`
 (reliable, transient-local, depth 1). This is a static, once-per-connection
-message, not a telemetry stream. Real mode does not publish this topic or
-WebSocket message. The XML uses ROS `package://` asset URIs; use the download
-below for a portable copy with meshes and textures.
+message, not a telemetry stream. In real mode the backend subscribes to the
+robot's description on `robot.description_topic` (default
+`/robot/robot_description`), rather than publishing its own. New connections
+receive the latest description if it has arrived; existing connections are not
+sent updates. The XML uses ROS `package://` asset URIs; use the download below
+for a portable copy with meshes and textures.
 
 `robot.model.get` returns only the model manifest. The HMI can
 compare `model_id` and `sha256` against its cache before requesting a download:
@@ -393,7 +426,10 @@ compare `model_id` and `sha256` against its cache before requesting a download:
 
 The result contains `model_id`, `format: "urdf-zip"`, `root_file`, `size`,
 `sha256`, `chunk_size`, and the `assets` list, with the size and SHA-256 of each
-included file.
+included file. In real mode, requests before the description arrives receive
+an `ack` with `accepted: false` and error code `robot_model_unavailable`; retry
+after the description is published. Invalid descriptions or missing local
+asset packages produce `robot_model_error`.
 
 To download it:
 
@@ -709,7 +745,7 @@ Effective teleoperation state, emitted on change or when a watchdog expires:
 {"type":"teleoperation_status","timestamp":1730000001.05,"payload":{"enabled":true,"active":true,"deadman":true,"freedrive":true,"mode":"joint","speed_percentage":25.0,"safety":"ok","reason":"freedrive_active"}}
 ```
 
-Joint and session telemetry:
+Joint and session telemetry (mock mode):
 
 ```json
 {"type":"telemetry","timestamp":1730000001.05,"payload":{"joint_names":["shoulder_pan","shoulder_lift","elbow","wrist_1","wrist_2","wrist_3"],"positions":[0.0,-1.57,0.0,-1.57,0.0,0.0],"velocities":[0.0,0.0,0.0,0.0,0.0,0.0],"frame_id":"base_link","tool_frame":"tool0","teleoperation":{"enabled":true,"active":true,"deadman":true,"freedrive":true,"mode":"joint","speed_percentage":25.0,"safety":"ok","reason":"freedrive_active"}}}

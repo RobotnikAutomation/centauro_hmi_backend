@@ -1,4 +1,9 @@
+import asyncio
+import json
 from pathlib import Path
+import threading
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -27,12 +32,18 @@ class FakeClient:
 
 class FakeParameterValue:
     def __init__(self, value):
-        self.double_value = value
+        self.double_value = value if isinstance(value, (int, float)) else 0.0
+        self.string_value = value if isinstance(value, str) else ''
 
 
 class FakeParameterResponse:
-    def __init__(self, value):
-        self.values = [FakeParameterValue(value)]
+    def __init__(self, value=0.1, tcp_frame_id='robot_arm_tool0',
+                 base_frame_id='robot_arm_base_link'):
+        self.values = [
+            FakeParameterValue(value),
+            FakeParameterValue(tcp_frame_id),
+            FakeParameterValue(base_frame_id),
+        ]
 
 
 class FakeFuture:
@@ -42,22 +53,39 @@ class FakeFuture:
     def result(self):
         return self._result
 
+    def exception(self):
+        return None
+
     def add_done_callback(self, callback):
         callback(self)
 
 
 class FakeParameterClient:
-    def __init__(self, value=0.1, ready=True):
+    def __init__(self, value=0.1, ready=True, tcp_frame_id='robot_arm_tool0',
+                 base_frame_id='robot_arm_base_link'):
         self.value = value
         self.ready = ready
+        self.tcp_frame_id = tcp_frame_id
+        self.base_frame_id = base_frame_id
         self.requested_names = []
+        self.set_requests = []
+        self.set_successful = True
+        self.set_reason = ''
 
     def services_are_ready(self):
         return self.ready
 
     def get_parameters(self, names):
         self.requested_names = names
-        return FakeFuture(FakeParameterResponse(self.value))
+        return FakeFuture(FakeParameterResponse(
+            self.value, self.tcp_frame_id, self.base_frame_id,
+        ))
+
+    def set_parameters(self, parameters):
+        self.set_requests.append(parameters)
+        return FakeFuture(SimpleNamespace(results=[SimpleNamespace(
+            successful=self.set_successful, reason=self.set_reason,
+        )]))
 
 
 class FakeNode:
@@ -143,8 +171,9 @@ def test_factory_selects_real_adapter():
     robot = create_robot('real', 25.0, 0.5, node=node, parameter_client=parameter_client)
 
     assert isinstance(robot, RobotnikTeleoperationRobot)
-    assert robot.supports_robot_model is False
-    assert parameter_client.requested_names == ['default_velocity_percentage']
+    assert parameter_client.requested_names == [
+        'default_velocity_percentage', 'ee_frame_id', 'planning_frame_id',
+    ]
     assert robot.snapshot()['teleoperation']['speed_percentage'] == 10.0
 
 
@@ -210,6 +239,124 @@ def test_cartesian_jog_maps_frame_and_direction():
             command.twist.angular.x, command.twist.angular.y, command.twist.angular.z] == [1.0, 0.0, -1.0, 0.0, 1.0, 0.0]
 
 
+@pytest.mark.parametrize(
+    ('mode', 'frame_parameter', 'frame_id', 'mode_id'),
+    [
+        ('cartesian_tcp', 'ee_frame_id', 'camera_link', 0),
+        ('cartesian_base', 'planning_frame_id', 'odom', 1),
+    ],
+)
+def test_reference_frame_update_sets_dynamic_parameter_and_applies_to_jog(
+    mode, frame_parameter, frame_id, mode_id,
+):
+    robot, node = make_robot()
+    result = asyncio.run(robot.set_reference_frame({
+        'mode': mode, 'frame_id': frame_id,
+    }))
+
+    assert result == {
+        'accepted': True,
+        'result': {'mode': mode, 'frame_id': frame_id},
+    }
+    requested_parameter = robot._teleoperation_parameter_client.set_requests[-1][0]
+    assert requested_parameter.name == frame_parameter
+    assert requested_parameter.value == frame_id
+
+    robot.enabled = True
+    robot.deadman = True
+    jog_result = robot.command('arm.cartesian_jog', {
+        'frame_id': frame_id,
+        'twist': {'linear': [0.1, 0.0, 0.0], 'angular': [0.0, 0.0, 0.0]},
+    })
+
+    assert jog_result['accepted']
+    assert node.publishers['/robot/arm/servo/teleoperation_mode'].messages[-1].data == mode_id
+    command = node.publishers['/robot/arm/servo/cartesian_teleoperation'].messages[-1]
+    assert command.header.frame_id == frame_id
+
+
+def test_cartesian_jog_uses_frame_defaults_read_from_servo_parameters():
+    parameter_client = FakeParameterClient(
+        tcp_frame_id='custom_tcp', base_frame_id='world',
+    )
+    robot, node = make_robot(parameter_client)
+    robot.enabled = True
+    robot.deadman = True
+
+    tcp_result = robot.command('arm.cartesian_jog', {
+        'frame_id': 'custom_tcp',
+        'twist': {'linear': [0.1, 0.0, 0.0], 'angular': [0.0, 0.0, 0.0]},
+    })
+    base_result = robot.command('arm.cartesian_jog', {
+        'frame_id': 'world',
+        'twist': {'linear': [0.1, 0.0, 0.0], 'angular': [0.0, 0.0, 0.0]},
+    })
+
+    assert tcp_result['accepted']
+    assert base_result['accepted']
+    assert [message.data for message in node.publishers[
+        '/robot/arm/servo/teleoperation_mode'
+    ].messages] == [0, 1]
+
+
+def test_reference_frame_update_rejects_while_deadman_is_active():
+    robot, _ = make_robot()
+    robot.deadman = True
+
+    result = asyncio.run(robot.set_reference_frame({
+        'mode': 'cartesian_tcp', 'frame_id': 'camera_link',
+    }))
+
+    assert result['accepted'] is False
+    assert result['error']['code'] == 'teleoperation_active'
+    assert robot._teleoperation_parameter_client.set_requests == []
+
+
+def test_deadman_cannot_be_enabled_during_reference_frame_update():
+    robot, node = make_robot()
+    robot._reference_frame_update_pending = True
+
+    result = robot.command('teleoperation.deadman', {'active': True})
+
+    assert result['accepted'] is False
+    assert result['error']['code'] == 'reference_frame_update_busy'
+    assert node.publishers['/robot/arm/servo/deadman'].messages == []
+
+
+@pytest.mark.parametrize(
+    'payload',
+    [
+        {'mode': 'joint', 'frame_id': 'camera_link'},
+        {'mode': 'cartesian_tcp', 'frame_id': ''},
+        {'mode': 'cartesian_base', 'frame_id': '/odom'},
+        {'mode': 'cartesian_tcp', 'frame_id': 'bad frame'},
+    ],
+)
+def test_reference_frame_update_rejects_invalid_mode_or_frame(payload):
+    robot, _ = make_robot()
+
+    result = asyncio.run(robot.set_reference_frame(payload))
+
+    assert result['accepted'] is False
+    assert result['error']['code'] == 'invalid_reference_frame'
+    assert robot._teleoperation_parameter_client.set_requests == []
+
+
+def test_reference_frame_update_reports_parameter_rejection():
+    parameter_client = FakeParameterClient()
+    parameter_client.set_successful = False
+    parameter_client.set_reason = 'frame parameter rejected'
+    robot, _ = make_robot(parameter_client)
+
+    result = asyncio.run(robot.set_reference_frame({
+        'mode': 'cartesian_tcp', 'frame_id': 'camera_link',
+    }))
+
+    assert result['accepted'] is False
+    assert result['error']['code'] == 'reference_frame_update_failed'
+    assert result['error']['message'] == 'frame parameter rejected'
+
+
 def test_base_joystick_scales_planar_axes_and_publishes_twist():
     robot, node = make_robot()
 
@@ -251,6 +398,17 @@ def test_base_joystick_watchdog_publishes_zero(monkeypatch):
 
 def test_joint_state_feedback_is_reordered_to_hmi_order():
     robot, node = make_robot()
+    expected_names = [
+        'robot_arm_shoulder_pan_joint',
+        'robot_arm_shoulder_lift_joint',
+        'robot_arm_elbow_joint',
+        'robot_arm_wrist_1_joint',
+        'robot_arm_wrist_2_joint',
+        'robot_arm_wrist_3_joint',
+    ]
+    assert robot.snapshot()['joint_names'] == expected_names
+    assert robot.snapshot()['feedback_available'] is False
+
     sample = type('JointStateSample', (), {})()
     sample.name = list(ROBOT_JOINT_NAMES)
     sample.position = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
@@ -259,8 +417,49 @@ def test_joint_state_feedback_is_reordered_to_hmi_order():
 
     snapshot = robot.snapshot()
     assert snapshot['feedback_available'] is True
+    assert snapshot['joint_names'] == expected_names
     assert snapshot['positions'] == [3.0, 2.0, 1.0, 4.0, 5.0, 6.0]
     assert snapshot['velocities'] == [30.0, 20.0, 10.0, 40.0, 50.0, 60.0]
+
+
+def test_real_websocket_telemetry_uses_robot_joint_names(monkeypatch):
+    from centauro_hmi_backend import node as node_module
+
+    robot, node = make_robot()
+    sample = SimpleNamespace(
+        name=list(ROBOT_JOINT_NAMES),
+        position=[1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+        velocity=[10.0, 20.0, 30.0, 40.0, 50.0, 60.0],
+    )
+    node.subscriptions['/robot/joint_states'](sample)
+    backend = node_module.HmiBackend.__new__(node_module.HmiBackend)
+    backend.robot = robot
+    backend.lock = threading.Lock()
+    backend.transport = Mock(publish=AsyncMock())
+    backend.get_parameter = lambda _: SimpleNamespace(value=20.0)
+    backend.tf_frames = Mock()
+    backend.tf_frames.snapshot.return_value = {'frames': []}
+    backend._last_tf_frames = {'frames': []}
+    backend.real_status = Mock()
+    backend.real_status.snapshot.return_value = ({}, [])
+    backend.live_point_cloud = None
+    monkeypatch.setattr(node_module.rclpy, 'ok', Mock(side_effect=[True, False]))
+    monkeypatch.setattr(node_module.asyncio, 'sleep', AsyncMock())
+
+    asyncio.run(backend.publisher_loop())
+
+    message = json.loads(backend.transport.publish.call_args.args[0])
+    assert message['type'] == 'telemetry'
+    assert message['payload']['joint_names'] == [
+        'robot_arm_shoulder_pan_joint',
+        'robot_arm_shoulder_lift_joint',
+        'robot_arm_elbow_joint',
+        'robot_arm_wrist_1_joint',
+        'robot_arm_wrist_2_joint',
+        'robot_arm_wrist_3_joint',
+    ]
+    assert message['payload']['positions'] == [3.0, 2.0, 1.0, 4.0, 5.0, 6.0]
+    assert message['payload']['velocities'] == [30.0, 20.0, 10.0, 40.0, 50.0, 60.0]
 
 
 def test_motion_planning_is_explicitly_unsupported():

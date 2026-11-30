@@ -14,6 +14,7 @@ centauro_hmi_backend:
     command_timeout_sec: 0.5
     initial_speed_percentage: 25.0
     robot.joint_states_topic: /robot/joint_states
+    robot.description_topic: /robot/robot_description
     robot.base_cmd_vel_topic: /robot/pad_teleop/cmd_vel
     robot.teleoperation_node_name: /robot/robot/arm_teleoperation_node
     robot.image_streams:

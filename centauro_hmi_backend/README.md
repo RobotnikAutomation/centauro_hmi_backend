@@ -106,7 +106,7 @@ Each message is JSON with this envelope:
 
 | Category | Commands |
 | --- | --- |
-| Teleoperation | `teleoperation.enable`, `teleoperation.disable`, `teleoperation.set_mode`, `teleoperation.set_speed` |
+| Teleoperation | `teleoperation.enable`, `teleoperation.disable`, `teleoperation.set_mode`, `teleoperation.set_reference_frame`, `teleoperation.set_speed` |
 | Teleoperation (periodic) | `teleoperation.deadman`, `teleoperation.freedrive` |
 | Continuous motion (periodic) | `arm.joint_jog`, `arm.cartesian_jog`, `base.joystick` |
 | Planning and execution | `arm.plan_to_pose`, `arm.plan_to_joint_configuration`, `arm.execute_trajectory`, `arm.execute_pending_trajectory`, `operation.cancel` |
@@ -342,14 +342,23 @@ ros2 topic echo /robot/robot_description std_msgs/msg/String \
 
 Each new WebSocket connection receives a `robot_description` message with
 `payload.topic: "/robot/robot_description"` and `payload.data` containing the
-same URDF XML. The topic and message are **not** published in real mode.
+same URDF XML.
 Mock mode requires `robotnik_description`, its model dependencies, and `xacro`
 in the sourced host ROS environment; missing models fail startup explicitly.
 
 `robot.model.get` returns the manifest, and `robot.model.download` sends the
-same RB-KAIROS+ model as a chunked ZIP archive. The ZIP contains `robot.urdf` and the
+model as a chunked ZIP archive. In real mode, the backend subscribes to the
+robot's transient-local `std_msgs/msg/String` description on
+`robot.description_topic` (default `/robot/robot_description`); it does not
+publish a replacement. Once received, new WebSocket connections also receive
+the description. Requests made before it arrives return
+`robot_model_unavailable` and can be retried. Updated descriptions replace the
+cached model. The backend host must have the packages referenced by the real
+URDF installed; missing assets or invalid descriptions return `robot_model_error`.
+
+The ZIP contains `robot.urdf` and the
 `meshes/` directory with relative paths; the manifest includes the size, SHA-256, and
-`model_id`, so the HMI can cache it. Referenced assets from `robotnik_description`,
+`model_id`, so the HMI can cache it. For the mock model, referenced assets from `robotnik_description`,
 `robotnik_sensors`, and `ur_description`, including COLLADA textures, are bundled.
 The unbundled description retains its original `package://` asset URIs.
 The existing mock visualization launch remains a separate, simplified arm-only
@@ -599,7 +608,9 @@ asynchronously from that node's parameter services, retries while they are
 unavailable, and converts the returned `0.0`-to-`1.0` fraction to a percentage.
 Teleoperation cannot be enabled until the query succeeds. Subsequent HMI speed
 commands adjust from that value. The `/joint_states` topic relays feedback after
-the first hardware sample.
+the first hardware sample. Real-mode telemetry and `/joint_states` use the
+`robot_arm_*_joint` names, in shoulder pan, shoulder lift, elbow, wrist 1,
+wrist 2, wrist 3 order. Mock mode retains its existing short joint names.
 
 The real adapter forwards the latest battery, base, arm, tool, and safety
 messages in `robot_status`; `battery_percentage` comes from the battery
