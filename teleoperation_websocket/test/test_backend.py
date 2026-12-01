@@ -10,7 +10,9 @@ from unittest.mock import AsyncMock, Mock
 import zipfile
 
 import pytest
+import rclpy
 import websockets
+import yaml
 
 from teleoperation_hmi_backend.node import HmiBackend
 from teleoperation_hmi_backend.pose_saving import PoseSavingBridge
@@ -71,6 +73,53 @@ def make_backend():
 
 def send(backend, websocket, data):
     asyncio.run(backend.frontend.command(websocket, json.dumps(data)))
+
+
+def test_backend_reads_resource_locations_from_ros_parameters(tmp_path, monkeypatch):
+    from teleoperation_hmi_backend import node as backend_module
+    from teleoperation_hmi_backend import pad_config
+
+    pad_path = tmp_path / 'custom' / 'controller' / 'gamepad.yaml'
+    pad_path.parent.mkdir(parents=True)
+    pad_path.write_text(yaml.safe_dump({'/**': {'robotnik_pad': {'ros__parameters': {
+        'Movement': {'max_linear_speed': 0.7, 'max_angular_speed': 1.2},
+    }}}}))
+    config = tmp_path / 'backend.yaml'
+    config.write_text(yaml.safe_dump({'teleoperation_hmi_backend': {'ros__parameters': {
+        'robot.pad_model': 'gamepad',
+        'robot.pad_config_package': 'custom_bringup',
+        'robot.pad_config_directory': 'custom/controller',
+        'robot_model.package': 'custom_model',
+        'robot_model.urdf': 'models/custom.urdf',
+        'robot_model.meshes': 'assets',
+    }}}))
+    pad_lookup = Mock(return_value=str(tmp_path))
+    model_lookup = Mock(return_value=str(tmp_path))
+    monkeypatch.setattr(pad_config, 'get_package_share_directory', pad_lookup)
+    monkeypatch.setattr(backend_module, 'get_package_share_directory', model_lookup)
+    robot_factory = Mock()
+    monkeypatch.setattr(backend_module, 'RobotnikTeleoperationRobot', robot_factory)
+    for name in ('LivePointCloudBridge', 'RealStatusBridge', 'PoseSavingBridge',
+                 'TfFramesBridge', 'TfObservationBridge', 'CartesianIkBridge'):
+        if name == 'RealStatusBridge':
+            monkeypatch.setattr(backend_module.RealStatusBridge, '__init__', lambda *args: None)
+        else:
+            monkeypatch.setattr(backend_module, name, Mock())
+
+    rclpy.init(args=['--ros-args', '--params-file', str(config)])
+    backend = None
+    try:
+        backend = HmiBackend()
+        pad_lookup.assert_called_once_with('custom_bringup')
+        model_lookup.assert_called_once_with('custom_model')
+        assert robot_factory.call_args.kwargs['base_max_linear_speed'] == 0.7
+        assert robot_factory.call_args.kwargs['base_max_angular_speed'] == 1.2
+        assert backend._robot_model_urdf == 'models/custom.urdf'
+        assert backend._robot_model_meshes == 'assets'
+    finally:
+        if backend is not None:
+            backend.destroy_node()
+        rclpy.shutdown()
 
 
 def test_decoded_command_dispatch_returns_events_without_transport():

@@ -13,9 +13,14 @@ from teleoperation_hmi_backend.launch_support import backend_actions
 def launch_websocket(context):
     backend_config = LaunchConfiguration('backend_config').perform(context)
     websocket_config = LaunchConfiguration('websocket_config').perform(context)
-    camera_config = LaunchConfiguration('camera_config').perform(context)
     with open(backend_config, encoding='utf-8') as config_file:
         parameters = yaml.safe_load(config_file)['teleoperation_hmi_backend']['ros__parameters']
+    with open(websocket_config, encoding='utf-8') as config_file:
+        websocket_parameters = yaml.safe_load(config_file)['teleoperation_hmi_backend']['ros__parameters']
+    camera_config = os.path.join(
+        get_package_share_directory(websocket_parameters['webrtc.config_package']),
+        websocket_parameters['webrtc.config_file'],
+    )
     backend = Node(
         package='teleoperation_websocket',
         executable='hmi_websocket',
@@ -49,10 +54,6 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'websocket_config', default_value=os.path.join(
                 websocket_share, 'config', 'websocket.yaml'),
-        ),
-        DeclareLaunchArgument(
-            'camera_config', default_value=os.path.join(
-                websocket_share, 'config', 'camera_webrtc.yaml'),
         ),
         OpaqueFunction(function=launch_websocket),
     ])

@@ -3,3 +3,5 @@ teleoperation_hmi_backend:
     websocket_host: 0.0.0.0
     websocket_port: 8765
     websocket_ping_timeout_sec: 1800.0
+    webrtc.config_package: teleoperation_websocket
+    webrtc.config_file: config/camera_webrtc.yaml

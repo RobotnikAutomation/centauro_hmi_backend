@@ -23,6 +23,8 @@ class WebSocketFrontend:
         backend.declare_parameter('websocket_host', '127.0.0.1')
         backend.declare_parameter('websocket_port', 8765)
         backend.declare_parameter('websocket_ping_timeout_sec', 1800.0)
+        backend.declare_parameter('webrtc.config_package', '')
+        backend.declare_parameter('webrtc.config_file', '')
         return cls(
             backend,
             str(backend.get_parameter('websocket_host').value),

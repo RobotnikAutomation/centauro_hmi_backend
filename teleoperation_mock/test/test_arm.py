@@ -111,3 +111,25 @@ def test_arm_launch_respects_independent_flags(tmp_path, servo, feedback, name):
     assert node_factory.call_count == (0 if name is None else 1)
     if name is not None:
         assert node_factory.call_args.kwargs['name'] == name
+
+
+def test_visualization_launch_uses_selected_urdf_and_rviz_config(tmp_path):
+    path = Path(__file__).parents[1] / 'launch' / 'mock_visualization.launch.py'
+    spec = importlib.util.spec_from_file_location('mock_visualization_launch', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    urdf = tmp_path / 'custom.urdf'
+    urdf.write_text('<robot name="custom"/>')
+    context = LaunchContext()
+    context.launch_configurations.update({
+        'urdf_file': str(urdf),
+        'rviz_config': '/custom/view.rviz',
+    })
+    node_factory = Mock()
+    module.Node = node_factory
+    module.launch_visualization(context)
+
+    assert node_factory.call_args_list[0].kwargs['parameters'] == [
+        {'robot_description': '<robot name="custom"/>'},
+    ]
+    assert node_factory.call_args_list[1].kwargs['arguments'][1].perform(context) == '/custom/view.rviz'

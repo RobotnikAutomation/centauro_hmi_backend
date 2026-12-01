@@ -140,12 +140,14 @@ def test_launch_starts_tf_action_server_with_configured_name(monkeypatch):
 
     node_factory = Mock(side_effect=Node)
     monkeypatch.setattr(module, 'Node', node_factory)
-    monkeypatch.setattr(module, 'get_package_share_directory', lambda _: str(BACKEND_ROOT))
+    lookup = Mock(return_value=str(BACKEND_ROOT))
+    monkeypatch.setattr(module, 'get_package_share_directory', lookup)
     module.backend_actions(Mock(), {
         'tf.action_name': '/custom/observe_transform',
         'ik.config_package': 'custom_ik',
         'ik.config_file': 'custom/ik.yaml',
     })
+    lookup.assert_called_once_with('custom_ik')
     ik_call = next(call for call in node_factory.call_args_list
                    if call.kwargs['package'] == 'cartesian_kinematics_for_hmi_teleoperation')
     assert ik_call.kwargs['parameters'][0] == str(BACKEND_ROOT / 'custom/ik.yaml')
