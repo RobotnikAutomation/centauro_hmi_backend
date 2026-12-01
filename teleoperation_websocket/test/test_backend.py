@@ -48,6 +48,7 @@ def make_backend():
     backend = HmiBackend.__new__(HmiBackend)
     backend.frontend = WebSocketFrontend(backend, '127.0.0.1', 0)
     backend.lock = threading.Lock()
+    backend.mock_mode = False
     backend.robot = Mock()
     backend.robot.command.return_value = {'accepted': True}
     backend.robot.take_events.return_value = []
@@ -250,6 +251,42 @@ def test_telemetry_batches_report_changes_and_consume_new_sensor_frames():
         'telemetry', 'tf_frames', 'robot_status', 'tool_camera', 'point_cloud',
     ]
     assert [kind for kind, _ in second] == ['telemetry']
+
+
+def test_mock_mode_emits_mock_constraints_and_status_instead_of_live_status():
+    backend = make_backend()
+    backend.mock_mode = True
+    backend.robot.snapshot.return_value = {
+        'teleoperation': {'speed_percentage': 42.0},
+    }
+    backend.real_status.snapshot.return_value = (
+        {'battery_percentage': 50.0}, [{'stream_id': 'camera'}],
+    )
+
+    initial = backend.initial_messages()
+    telemetry = backend.telemetry_messages()
+
+    mock_status = {
+        'base': 'available',
+        'arm': 'available',
+        'tool': 'available',
+        'battery_percentage': 87.0,
+        'alarms': [],
+    }
+    constraints = {
+        'directions': {
+            'x+': True, 'x-': True, 'y+': True,
+            'y-': True, 'z+': True, 'z-': True,
+        },
+        'max_velocity_percentage': 42.0,
+        'reason': 'none',
+    }
+    assert ('robot_status', mock_status) in initial
+    assert ('robot_status', {'battery_percentage': 50.0}) not in initial
+    assert ('constraints', constraints) in telemetry
+    assert ('robot_status', mock_status) in telemetry
+    assert ('robot_status', {'battery_percentage': 50.0}) not in telemetry
+    assert ('tool_camera', {'stream_id': 'camera'}) in telemetry
 
 
 def test_command_returns_ack_with_original_request_id():

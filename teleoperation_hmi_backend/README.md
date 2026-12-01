@@ -34,6 +34,11 @@ the IK server's parameter file. The legacy file-based model provider uses
 robot descriptions resolve their own `package://` asset references. Paths are
 relative to the corresponding package share directory.
 
+Set `mock_mode: true` in the backend parameters when running with standalone
+mock providers to emit the mock `constraints` and synthetic `robot_status`
+telemetry. It defaults to `false`, is read-only at startup, and does not start
+mock providers. Leave it false for real-robot operation.
+
 These resource parameters are required when starting the backend directly;
 pass the supplied parameter file with `--ros-args --params-file`, or use the
 launch file. Launch-time configuration file paths themselves are selected by

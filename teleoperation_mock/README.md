@@ -82,6 +82,7 @@ unwired stubs and do not provide ROS interfaces. The backend rejects those
 commands as unsupported. Do not enable a placeholder service if a real
 provider already owns its name.
 
-The former embedded mock's demo `constraints` and synthetic `robot_status`
-messages and planned-path marker are not currently provided by the standalone
-mock. The backend forwards real-style status topics when they are available.
+When using the standalone mock providers, set `mock_mode: true` in the backend
+configuration to emit the demo `constraints` and synthetic `robot_status`
+messages. Set it before starting the backend; this setting only selects backend
+telemetry and does not launch the mock. The planned-path marker is not provided.

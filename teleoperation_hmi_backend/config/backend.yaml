@@ -1,6 +1,7 @@
 teleoperation_hmi_backend:
   ros__parameters:
     telemetry_hz: 20.0
+    mock_mode: false
     base_cmd_vel_hz: 100.0
     command_timeout_sec: 0.5
     robot.pad_config_package: robot_bringup

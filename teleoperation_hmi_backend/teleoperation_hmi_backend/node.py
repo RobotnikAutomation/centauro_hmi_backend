@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 from ament_index_python.packages import get_package_share_directory
 
 import rclpy
+from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from sensor_msgs.msg import JointState
@@ -40,8 +41,10 @@ class HmiBackend(Node):
     def __init__(self):
         super().__init__('teleoperation_hmi_backend')
         self.declare_parameter('telemetry_hz', 20.0)
+        self.declare_parameter('mock_mode', False, ParameterDescriptor(read_only=True))
         self.declare_parameter('base_cmd_vel_hz', 100.0)
         self.declare_parameter('command_timeout_sec', 0.5)
+        self.mock_mode = bool(self.get_parameter('mock_mode').value)
         self.declare_parameter('robot.joint_states_topic', '/robot/joint_states')
         self.declare_parameter('robot.description_topic', ROBOT_DESCRIPTION_TOPIC)
         self.declare_parameter('robot.base_cmd_vel_topic', '/robot/pad_teleop/cmd_vel')
@@ -233,7 +236,15 @@ class HmiBackend(Node):
                 'topic': self.robot_description_topic,
                 'data': robot_description,
             }))
-        if self.real_status is not None:
+        if self.mock_mode:
+            messages.append(('robot_status', {
+                'base': 'available',
+                'arm': 'available',
+                'tool': 'available',
+                'battery_percentage': 87.0,
+                'alarms': [],
+            }))
+        elif self.real_status is not None:
             robot_status, _ = self.real_status.snapshot()
             if robot_status:
                 messages.append(('robot_status', robot_status))
@@ -254,7 +265,25 @@ class HmiBackend(Node):
             self._last_tf_frames = tf_frames
             messages.append(('tf_frames', tf_frames))
         robot_status, camera_streams = self.real_status.snapshot()
-        if robot_status and robot_status != self._last_real_robot_status:
+        if self.mock_mode:
+            messages.extend([
+                ('constraints', {
+                    'directions': {
+                        'x+': True, 'x-': True, 'y+': True,
+                        'y-': True, 'z+': True, 'z-': True,
+                    },
+                    'max_velocity_percentage': snapshot['teleoperation']['speed_percentage'],
+                    'reason': 'none',
+                }),
+                ('robot_status', {
+                    'base': 'available',
+                    'arm': 'available',
+                    'tool': 'available',
+                    'battery_percentage': 87.0,
+                    'alarms': [],
+                }),
+            ])
+        elif robot_status and robot_status != self._last_real_robot_status:
             self._last_real_robot_status = robot_status
             messages.append(('robot_status', robot_status))
         messages.extend(('tool_camera', payload) for payload in camera_streams)
