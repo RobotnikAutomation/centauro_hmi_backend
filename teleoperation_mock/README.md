@@ -11,13 +11,12 @@ ros2 launch teleoperation_mock mock.launch.py
 All mock settings are in `config/mock.yaml`. Set each feature's `.enabled`
 parameter independently and launch with
 `config:=/absolute/path/to/mock.yaml` to use a custom copy. Each media stream
-has a
-`bag_path`, recorded `bag_topic` and published `topic` parameter. Output topics
-default to the corresponding real-robot names and must be distinct. Enabled
-streams require a nonempty matching topic and message type in the selected bag;
-invalid paths and names fail startup. Messages retain their recorded headers,
-and are published with reliable QoS. Parameters are read at startup; restart
-the node after changing them.
+has a `bag_path`, recorded `bag_topic` and published `topic` parameter. Output
+topics default to the corresponding real-robot names and must be distinct.
+Enabled streams require a nonempty matching topic and message type in the
+selected bag; invalid paths and names fail startup. Messages retain their
+recorded headers, and are published with reliable QoS. Parameters are read at
+startup; restart the node after changing them.
 
 The optional visualization launch accepts `urdf_file` and `rviz_config` launch
 arguments to select its URDF and RViz configuration.
@@ -28,10 +27,9 @@ publisher owns the same output topic.
 ## Mock arm
 
 In `config/mock.yaml`, enable `servo.enabled` and/or `joint_states.enabled`.
-The flags are independent;
-disabled interfaces are not created. Servo interfaces use the robotnik arm
-topic and service types and default names; every name is configurable. With
-servo enabled, `teleoperation_node_name` defaults to
+The flags are independent; disabled interfaces are not created. Servo
+interfaces use the robotnik arm topic and service types and default names;
+every name is configurable. With servo enabled, `teleoperation_node_name` defaults to
 `/robot/robot/arm_teleoperation_node` and must match the backend parameter.
 With servo disabled the node uses a separate name and does not provide that
 parameter-service endpoint.
@@ -46,12 +44,13 @@ parameters can be updated while motion and freedrive are inactive.
 
 ## Mock base
 
-In `config/mock.yaml`, enable `base.enabled` and/or `base.tf_enabled`. The first flag subscribes to
-the configured `geometry_msgs/Twist` command topic; the second publishes the
-configured TF topic and frames. Together they integrate the commanded planar
-velocity into `base_link -> sim_base`, stopping on timeout. The backend applies
-joystick scaling before publishing the command. Do not enable mock TF alongside
-another publisher for the same frame pair.
+In `config/mock.yaml`, enable `base.enabled` and/or `base.tf_enabled`. The
+first flag subscribes to the configured `geometry_msgs/Twist` command topic;
+the second publishes the configured TF topic and frames. Together they
+integrate the commanded planar velocity into `base_link -> sim_base`, stopping
+on timeout. The backend applies joystick scaling before publishing the
+command. Do not enable mock TF alongside another publisher for the same frame
+pair.
 
 ## Robot description and visualization
 
