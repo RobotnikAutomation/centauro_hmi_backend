@@ -1,0 +1,5 @@
+teleoperation_hmi_backend:
+  ros__parameters:
+    websocket_host: 0.0.0.0
+    websocket_port: 8765
+    websocket_ping_timeout_sec: 1800.0

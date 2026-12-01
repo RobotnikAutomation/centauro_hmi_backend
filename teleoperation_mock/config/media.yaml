@@ -1,0 +1,14 @@
+mock_media_replay:
+  ros__parameters:
+    camera.enabled: false
+    camera.bag_path: /home/robot/teleop_ws/src/front_camera_10s
+    camera.bag_topic: /robot/front_rgbd_camera/color/image_raw
+    camera.topic: /robot/front_rgbd_camera/color/image_raw
+    scans.enabled: false
+    scans.bag_path: /home/robot/teleop_ws/src/scanners_point_cloud_10s
+    scans.bag_topic: /robot/laser/filtered_scan
+    scans.topic: /robot/laser/filtered_scan
+    pointcloud.enabled: false
+    pointcloud.bag_path: /home/robot/teleop_ws/src/front_camera_point_cloud_4s
+    pointcloud.bag_topic: /robot/top_3d_laser/points
+    pointcloud.topic: /robot/top_3d_laser/points

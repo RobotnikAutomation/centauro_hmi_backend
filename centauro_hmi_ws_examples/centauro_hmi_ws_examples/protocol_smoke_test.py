@@ -2,7 +2,29 @@ import argparse
 import asyncio
 import json
 
-from .common.client import connect, receive_until, request_ack, require_accepted
+from .common.client import connect, receive_until, require_accepted, send_command
+
+
+async def list_poses(socket, timeout):
+    request_id = await send_command(socket, 'poses.list')
+
+    async def receive_result():
+        accepted = None
+        result = None
+        while accepted is None or result is None:
+            message = json.loads(await socket.recv())
+            payload = message.get('payload', {})
+            if message.get('type') == 'ack' and message.get('request_id') == request_id:
+                accepted = require_accepted(message)
+            elif message.get('type') == 'poses_list' and payload.get('request_id') == request_id:
+                result = payload
+        if accepted['result']['list_id'] != result['list_id']:
+            raise RuntimeError('El identificador de la lista de poses no coincide')
+        if not result.get('success'):
+            raise RuntimeError(result.get('error', {}).get('message', 'falló la consulta de poses'))
+        return result['names']
+
+    return await asyncio.wait_for(receive_result(), timeout)
 
 
 async def run(args):
@@ -10,9 +32,7 @@ async def run(args):
         telemetry = await receive_until(socket, lambda message: message.get('type') == 'telemetry', args.timeout)
         print('Telemetría recibida:')
         print(json.dumps(telemetry, indent=2))
-        ack = await request_ack(socket, 'poses.list', args.timeout)
-        require_accepted(ack)
-        poses = ack['payload']['result']['poses']
+        poses = await list_poses(socket, args.timeout)
         print(f'Catálogo recibido con {len(poses)} pose(s).')
 
 

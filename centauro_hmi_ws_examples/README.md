@@ -1,9 +1,8 @@
 # centauro_hmi_ws_examples
 
 Clientes WebSocket ejecutables que sirven para probar y entender el contrato de
-la HMI sin escribir código. Funcionan contra el backend en modo
-`robot.type: mock` y contra cualquier backend que implemente el mismo contrato,
-incluido uno conectado a un robot real.
+la HMI sin escribir código. Se conectan al servidor WebSocket del backend,
+independientemente de si los proveedores ROS son reales o simulados.
 
 Si es la primera vez que ves este repositorio, empieza por el
 [README raíz](../README.md).
@@ -11,7 +10,8 @@ Si es la primera vez que ves este repositorio, empieza por el
 ## Antes de empezar
 
 1. El backend tiene que estar arrancado:
-   `ros2 launch centauro_hmi_backend complete.launch.py`
+   `ros2 launch teleoperation_websocket websocket.launch.py`
+   (usa la configuración del robot real por defecto).
 2. En la terminal donde lances los ejemplos:
    `source /opt/ros/jazzy/setup.bash && source "$ROS_WS/install/setup.bash"`
    (`ROS_WS` es la ruta de tu workspace colcon).
@@ -27,18 +27,14 @@ ros2 run centauro_hmi_ws_examples ws_protocol_smoke_test
 # 2. Ciclo completo de teleoperación: habilitar, velocidad, jog, deshabilitar.
 ros2 run centauro_hmi_ws_examples ws_teleoperation_demo
 
-# 3. Planificar una configuración articular (no la ejecuta).
-ros2 run centauro_hmi_ws_examples ws_plan_joint_trajectory_demo --positions 0.2,-1.2,0.4,-1.4,0,0.2
-
-# 4. Confirmar y ejecutar la trayectoria que quedó pendiente en el paso 3.
-ros2 run centauro_hmi_ws_examples ws_execute_pending_trajectory_demo
-
-# 5. Planificar y cancelar una operación.
-ros2 run centauro_hmi_ws_examples ws_cancel_operation_demo
 ```
 
-Con RViz2 abierto (`complete.launch.py`) se ve el brazo moverse en los pasos 2
-y 4, y la trayectoria prevista en verde en el paso 3.
+Los ejemplos de planificación, ejecución y cancelación se conservan, pero
+estos comandos no están implementados por el adaptador actual y serán
+rechazados. Los servicios opcionales de poses simuladas también devuelven fallo.
+El smoke test requiere un servicio de listado de poses funcional; informa del
+fallo si el servicio no está disponible o responde sin éxito.
+El segundo ejemplo puede mover un robot real: úsalo solo en condiciones seguras.
 
 ## Clientes disponibles
 
@@ -70,11 +66,8 @@ Todos aceptan además:
 watchdog del backend detiene el brazo a los 0,5 s. Para eso están
 `ws_jog_for_seconds_demo` y `ws_teleoperation_demo`.
 
-**Planificar frente a ejecutar.** `ws_plan_joint_trajectory_demo` solo planifica
-y verifica; la trayectoria queda pendiente de confirmación. Se ejecuta con
-`ws_execute_pending_trajectory_demo`, o directamente añadiendo `--execute` a la
-planificación. Si se envía otra planificación, la anterior se cancela
-automáticamente. Úsalo con precaución contra un robot real.
+**Planificación y ejecución.** Los ejemplos correspondientes se mantienen como
+clientes del contrato previsto, pero el backend actual rechaza esos comandos.
 
 ## Ejemplos sueltos
 
@@ -98,4 +91,4 @@ todos los ejemplos y es el punto de partida más corto para un cliente propio:
 - `require_accepted(ack)` — valida el `ack` y lanza excepción si fue rechazado.
 
 El contrato completo de mensajes está en
-[docs/WEBSOCKET_PROTOCOL.md](../centauro_hmi_backend/docs/WEBSOCKET_PROTOCOL.md).
+[docs/WEBSOCKET_PROTOCOL.md](../teleoperation_hmi_backend/docs/WEBSOCKET_PROTOCOL.md).

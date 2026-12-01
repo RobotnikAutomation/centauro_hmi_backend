@@ -12,6 +12,7 @@ setup(
         ('share/' + package_name, ['package.xml']),
     ],
     install_requires=['setuptools', 'websockets>=9.1,<11'],
+    tests_require=['pytest'],
     entry_points={
         'console_scripts': [
             'ws_send_command_demo = centauro_hmi_ws_examples.send_command_demo:main',

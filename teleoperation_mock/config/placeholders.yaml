@@ -1,0 +1,10 @@
+mock_pose_services:
+  ros__parameters:
+    poses.save.enabled: false
+    poses.save.service: /robot/arm/database_pose_manager/save_arm_pose
+    poses.list.enabled: false
+    poses.list.service: /robot/pose_saver/list_poses_names
+    poses.get.enabled: false
+    poses.get.service: /robot/pose_saver/get_pose
+    poses.remove.enabled: false
+    poses.remove.service: /robot/pose_saver/remove_pose
