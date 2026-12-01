@@ -80,7 +80,7 @@ unwired stubs and do not provide ROS interfaces. The backend rejects those
 commands as unsupported. Do not enable a placeholder service if a real
 provider already owns its name.
 
-When using the standalone mock providers, set `mock_mode: true` in the backend
-configuration to emit the demo `constraints` and synthetic `robot_status`
-messages. Set it before starting the backend; this setting only selects backend
-telemetry and does not launch the mock. The planned-path marker is not provided.
+Set `status.enabled: true` in `config/mock.yaml` to publish mock HMI
+`robot_status` and `constraints` ROS messages. The backend remains unaware of
+whether mock or real providers are running and consumes the same status topics
+in both cases. The mock node does not launch or control the backend.

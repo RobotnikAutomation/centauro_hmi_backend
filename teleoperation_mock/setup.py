@@ -29,6 +29,7 @@ setup(
             'base = teleoperation_mock.base:main',
             'placeholders = teleoperation_mock.placeholders:main',
             'description = teleoperation_mock.description:main',
+            'status = teleoperation_mock.status:main',
         ],
     },
 )

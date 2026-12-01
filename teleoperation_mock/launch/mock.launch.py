@@ -24,6 +24,7 @@ def generate_launch_description():
         OpaqueFunction(function=launch_base),
         OpaqueFunction(function=launch_placeholders),
         OpaqueFunction(function=launch_description),
+        OpaqueFunction(function=launch_status),
     ])
 
 
@@ -111,6 +112,22 @@ def launch_description(context):
         package='teleoperation_mock',
         executable='description',
         name='mock_description',
+        output='screen',
+        parameters=[params],
+    )]
+
+
+def launch_status(context):
+    params = load_config_params(context, 'mock_status')
+    enabled = params['status.enabled']
+    if not isinstance(enabled, bool):
+        raise ValueError('status.enabled must be a boolean')
+    if not enabled:
+        return []
+    return [Node(
+        package='teleoperation_mock',
+        executable='status',
+        name='mock_status',
         output='screen',
         parameters=[params],
     )]

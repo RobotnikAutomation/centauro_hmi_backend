@@ -41,10 +41,8 @@ class HmiBackend(Node):
     def __init__(self):
         super().__init__('teleoperation_hmi_backend')
         self.declare_parameter('telemetry_hz', 20.0)
-        self.declare_parameter('mock_mode', False, ParameterDescriptor(read_only=True))
         self.declare_parameter('base_cmd_vel_hz', 100.0)
         self.declare_parameter('command_timeout_sec', 0.5)
-        self.mock_mode = bool(self.get_parameter('mock_mode').value)
         self.declare_parameter('robot.joint_states_topic', '/robot/joint_states')
         self.declare_parameter('robot.description_topic', ROBOT_DESCRIPTION_TOPIC)
         self.declare_parameter('robot.base_cmd_vel_topic', '/robot/pad_teleop/cmd_vel')
@@ -146,6 +144,7 @@ class HmiBackend(Node):
         self._event_listeners_lock = threading.Lock()
         self._last_teleoperation_status = None
         self._last_real_robot_status = None
+        self._last_real_constraints = None
         self.tf_frames = TfFramesBridge(self)
         self._last_tf_frames = None
         self.loop = asyncio.new_event_loop()
@@ -236,18 +235,14 @@ class HmiBackend(Node):
                 'topic': self.robot_description_topic,
                 'data': robot_description,
             }))
-        if self.mock_mode:
-            messages.append(('robot_status', {
-                'base': 'available',
-                'arm': 'available',
-                'tool': 'available',
-                'battery_percentage': 87.0,
-                'alarms': [],
-            }))
-        elif self.real_status is not None:
+        if self.real_status is not None:
             robot_status, _ = self.real_status.snapshot()
             if robot_status:
                 messages.append(('robot_status', robot_status))
+        constraints = self.real_status.snapshot_constraints()
+        if isinstance(constraints, dict) and constraints != self._last_real_constraints:
+            self._last_real_constraints = constraints
+            messages.append(('constraints', constraints))
         messages.append(('tf_frames', self.tf_frames.snapshot()))
         return messages
 
@@ -265,27 +260,13 @@ class HmiBackend(Node):
             self._last_tf_frames = tf_frames
             messages.append(('tf_frames', tf_frames))
         robot_status, camera_streams = self.real_status.snapshot()
-        if self.mock_mode:
-            messages.extend([
-                ('constraints', {
-                    'directions': {
-                        'x+': True, 'x-': True, 'y+': True,
-                        'y-': True, 'z+': True, 'z-': True,
-                    },
-                    'max_velocity_percentage': snapshot['teleoperation']['speed_percentage'],
-                    'reason': 'none',
-                }),
-                ('robot_status', {
-                    'base': 'available',
-                    'arm': 'available',
-                    'tool': 'available',
-                    'battery_percentage': 87.0,
-                    'alarms': [],
-                }),
-            ])
-        elif robot_status and robot_status != self._last_real_robot_status:
+        if robot_status and robot_status != self._last_real_robot_status:
             self._last_real_robot_status = robot_status
             messages.append(('robot_status', robot_status))
+        constraints = self.real_status.snapshot_constraints()
+        if isinstance(constraints, dict) and constraints != getattr(self, '_last_real_constraints', None):
+            self._last_real_constraints = constraints
+            messages.append(('constraints', constraints))
         messages.extend(('tool_camera', payload) for payload in camera_streams)
         messages.extend(('point_cloud', payload) for payload in self.live_point_cloud.snapshot())
         return messages

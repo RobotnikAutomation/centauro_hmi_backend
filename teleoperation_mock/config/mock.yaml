@@ -73,3 +73,16 @@ mock_description:
     description.xacro: robots/rbkairos/rbkairos_plus.urdf.xacro
     description.namespace: robot
     description.prefix: robot_
+
+mock_status:
+  ros__parameters:
+    status.enabled: false
+    status.topic: /centauro/hmi/robot_status
+    constraints.topic: /centauro/hmi/constraints
+    status.update_hz: 1.0
+    status.base: available
+    status.arm: available
+    status.tool: available
+    status.battery_percentage: 87.0
+    status.alarms: []
+    constraints.max_velocity_percentage: 10.0
