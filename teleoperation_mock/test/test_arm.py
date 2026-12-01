@@ -96,12 +96,12 @@ def test_arm_launch_respects_independent_flags(tmp_path, servo, feedback, name):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     config = tmp_path / 'arm.yaml'
-    config.write_text(yaml.safe_dump({'/**': {'ros__parameters': {
+    config.write_text(yaml.safe_dump({'mock_arm': {'ros__parameters': {
         'servo.enabled': servo, 'joint_states.enabled': feedback,
     }}}))
     context = LaunchContext()
     context.launch_configurations.update({
-        'arm_config': str(config),
+        'config': str(config),
         'teleoperation_node_name': '/robot/robot/arm_teleoperation_node',
     })
     node_factory = Mock()

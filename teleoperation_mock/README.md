@@ -8,9 +8,10 @@ disabled by default.
 ros2 launch teleoperation_mock mock.launch.py
 ```
 
-To enable streams, copy
-`config/media.yaml`, set the desired `<stream>.enabled` values to `true`, and
-launch with `media_config:=/absolute/path/to/config.yaml`. Each stream has a
+All mock settings are in `config/mock.yaml`. Set each feature's `.enabled`
+parameter independently and launch with
+`config:=/absolute/path/to/mock.yaml` to use a custom copy. Each media stream
+has a
 `bag_path`, recorded `bag_topic` and published `topic` parameter. Output topics
 default to the corresponding real-robot names and must be distinct. Enabled
 streams require a nonempty matching topic and message type in the selected bag;
@@ -26,8 +27,8 @@ publisher owns the same output topic.
 
 ## Mock arm
 
-Copy `config/arm.yaml`, enable `servo.enabled` and/or `joint_states.enabled`,
-and pass `arm_config:=/absolute/path/to/arm.yaml`. The flags are independent;
+In `config/mock.yaml`, enable `servo.enabled` and/or `joint_states.enabled`.
+The flags are independent;
 disabled interfaces are not created. Servo interfaces use the robotnik arm
 topic and service types and default names; every name is configurable. With
 servo enabled, `teleoperation_node_name` defaults to
@@ -45,8 +46,7 @@ parameters can be updated while motion and freedrive are inactive.
 
 ## Mock base
 
-Copy `config/base.yaml`, enable `base.enabled` and/or `base.tf_enabled`, and
-pass `base_config:=/absolute/path/to/base.yaml`. The first flag subscribes to
+In `config/mock.yaml`, enable `base.enabled` and/or `base.tf_enabled`. The first flag subscribes to
 the configured `geometry_msgs/Twist` command topic; the second publishes the
 configured TF topic and frames. Together they integrate the commanded planar
 velocity into `base_link -> sim_base`, stopping on timeout. The backend applies
@@ -55,8 +55,7 @@ another publisher for the same frame pair.
 
 ## Robot description and visualization
 
-Set `description.enabled: true` in a copy of `config/description.yaml` and
-pass `description_config:=/absolute/path/to/description.yaml` to publish the
+Set `description.enabled: true` in `config/mock.yaml` to publish the
 expanded `robotnik_description` Xacro on the configured description topic
 (default `/robot/robot_description`) using transient-local QoS. The package,
 Xacro path, namespace and prefix are configurable.
@@ -74,8 +73,8 @@ robot-description publisher conflicts with other systems.
 
 ## Placeholders
 
-`config/placeholders.yaml` independently enables save/list/get/remove services
-with the real `manipulation_msgs` service types and configurable names. These
+`config/mock.yaml` independently enables save/list/get/remove services with the
+real `manipulation_msgs` service types and configurable names. These
 are placeholders: they always report failure, not stored poses. The planning,
 trajectory execution, cancellation, pose execution and home callbacks are
 unwired stubs and do not provide ROS interfaces. The backend rejects those

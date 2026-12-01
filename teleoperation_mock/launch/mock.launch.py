@@ -12,36 +12,14 @@ def generate_launch_description():
     share = get_package_share_directory('teleoperation_mock')
     return LaunchDescription([
         DeclareLaunchArgument(
-            'media_config', default_value=os.path.join(share, 'config', 'media.yaml'),
-            description='YAML parameters for standalone mock media replay',
-        ),
-        DeclareLaunchArgument(
-            'arm_config', default_value=os.path.join(share, 'config', 'arm.yaml'),
-            description='YAML parameters for the standalone mock arm',
-        ),
-        DeclareLaunchArgument(
-            'base_config', default_value=os.path.join(share, 'config', 'base.yaml'),
-            description='YAML parameters for the standalone mock base',
-        ),
-        DeclareLaunchArgument(
-            'placeholders_config', default_value=os.path.join(share, 'config', 'placeholders.yaml'),
-            description='YAML parameters for optional pose service placeholders',
-        ),
-        DeclareLaunchArgument(
-            'description_config', default_value=os.path.join(share, 'config', 'description.yaml'),
-            description='YAML parameters for the standalone mock robot description',
+            'config', default_value=os.path.join(share, 'config', 'mock.yaml'),
+            description='YAML parameters for all standalone mock features',
         ),
         DeclareLaunchArgument(
             'teleoperation_node_name', default_value='/robot/robot/arm_teleoperation_node',
             description='Fully qualified mock servo node name, matching the backend setting',
         ),
-        Node(
-            package='teleoperation_mock',
-            executable='media_replay',
-            name='mock_media_replay',
-            output='screen',
-            parameters=[LaunchConfiguration('media_config')],
-        ),
+        OpaqueFunction(function=launch_media),
         OpaqueFunction(function=launch_arm),
         OpaqueFunction(function=launch_base),
         OpaqueFunction(function=launch_placeholders),
@@ -49,10 +27,26 @@ def generate_launch_description():
     ])
 
 
-def launch_arm(context):
-    config_path = LaunchConfiguration('arm_config').perform(context)
+def load_config_params(context, node_name):
+    config_path = LaunchConfiguration('config').perform(context)
     with open(config_path, encoding='utf-8') as config_file:
-        params = yaml.safe_load(config_file)['/**']['ros__parameters']
+        params = yaml.safe_load(config_file)[node_name]['ros__parameters']
+    return params
+
+
+def launch_media(context):
+    params = load_config_params(context, 'mock_media_replay')
+    return [Node(
+        package='teleoperation_mock',
+        executable='media_replay',
+        name='mock_media_replay',
+        output='screen',
+        parameters=[params],
+    )]
+
+
+def launch_arm(context):
+    params = load_config_params(context, 'mock_arm')
     if not all(isinstance(params[key], bool) for key in ('servo.enabled', 'joint_states.enabled')):
         raise ValueError('servo.enabled and joint_states.enabled must be booleans')
     if not params['servo.enabled'] and not params['joint_states.enabled']:
@@ -71,14 +65,12 @@ def launch_arm(context):
         name=name,
         namespace=namespace,
         output='screen',
-        parameters=[config_path],
+        parameters=[params],
     )]
 
 
 def launch_base(context):
-    config_path = LaunchConfiguration('base_config').perform(context)
-    with open(config_path, encoding='utf-8') as config_file:
-        params = yaml.safe_load(config_file)['mock_base']['ros__parameters']
+    params = load_config_params(context, 'mock_base')
     if not all(isinstance(params[key], bool) for key in ('base.enabled', 'base.tf_enabled')):
         raise ValueError('base.enabled and base.tf_enabled must be booleans')
     if not params['base.enabled'] and not params['base.tf_enabled']:
@@ -88,14 +80,12 @@ def launch_base(context):
         executable='base',
         name='mock_base',
         output='screen',
-        parameters=[config_path],
+        parameters=[params],
     )]
 
 
 def launch_placeholders(context):
-    config_path = LaunchConfiguration('placeholders_config').perform(context)
-    with open(config_path, encoding='utf-8') as config_file:
-        params = yaml.safe_load(config_file)['mock_pose_services']['ros__parameters']
+    params = load_config_params(context, 'mock_pose_services')
     flags = [params[f'poses.{name}.enabled'] for name in ('save', 'list', 'get', 'remove')]
     if not all(isinstance(flag, bool) for flag in flags):
         raise ValueError('Pose placeholder enabled flags must be booleans')
@@ -106,14 +96,13 @@ def launch_placeholders(context):
         executable='placeholders',
         name='mock_pose_services',
         output='screen',
-        parameters=[config_path],
+        parameters=[params],
     )]
 
 
 def launch_description(context):
-    config_path = LaunchConfiguration('description_config').perform(context)
-    with open(config_path, encoding='utf-8') as config_file:
-        enabled = yaml.safe_load(config_file)['mock_description']['ros__parameters']['description.enabled']
+    params = load_config_params(context, 'mock_description')
+    enabled = params['description.enabled']
     if not isinstance(enabled, bool):
         raise ValueError('description.enabled must be a boolean')
     if not enabled:
@@ -123,5 +112,5 @@ def launch_description(context):
         executable='description',
         name='mock_description',
         output='screen',
-        parameters=[config_path],
+        parameters=[params],
     )]

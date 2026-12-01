@@ -1,8 +1,0 @@
-mock_description:
-  ros__parameters:
-    description.enabled: false
-    description.topic: /robot/robot_description
-    description.package: robotnik_description
-    description.xacro: robots/rbkairos/rbkairos_plus.urdf.xacro
-    description.namespace: robot
-    description.prefix: robot_
