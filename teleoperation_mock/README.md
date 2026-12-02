@@ -1,0 +1,86 @@
+# teleoperation_mock
+
+Standalone mock components providing looping ROS bag playback, arm/base
+interfaces and an optional robot-description publisher. All features are
+disabled by default.
+
+```bash
+ros2 launch teleoperation_mock mock.launch.py
+```
+
+All mock settings are in `config/mock.yaml`. Set each feature's `.enabled`
+parameter independently and launch with
+`config:=/absolute/path/to/mock.yaml` to use a custom copy. Each media stream
+has a `bag_path`, recorded `bag_topic` and published `topic` parameter. Output
+topics default to the corresponding real-robot names and must be distinct.
+Enabled streams require a nonempty matching topic and message type in the
+selected bag; invalid paths and names fail startup. Messages retain their
+recorded headers, and are published with reliable QoS. Parameters are read at
+startup; restart the node after changing them.
+
+The optional visualization launch accepts `urdf_file` and `rviz_config` launch
+arguments to select its URDF and RViz configuration.
+
+This launch does not start the HMI backend. Do not enable a stream while a real
+publisher owns the same output topic.
+
+## Mock arm
+
+In `config/mock.yaml`, enable `servo.enabled` and/or `joint_states.enabled`.
+The flags are independent; disabled interfaces are not created. Servo
+interfaces use the robotnik arm topic and service types and default names;
+every name is configurable. With servo enabled, `teleoperation_node_name` defaults to
+`/robot/robot/arm_teleoperation_node` and must match the backend parameter.
+With servo disabled the node uses a separate name and does not provide that
+parameter-service endpoint.
+
+Joint feedback uses the real arm joint names. The arm is a simplified
+simulation: joint jog integrates scaled directional velocities with deadman
+and command watchdogs; Cartesian jog retains the former mock's approximate
+linear-to-joint mapping, not physical robot kinematics. Never enable the mock
+servo or joint-state publisher alongside a real provider on the same names.
+Interface names, initial positions and limits are startup-only; the two frame
+parameters can be updated while motion and freedrive are inactive.
+
+## Mock base
+
+In `config/mock.yaml`, enable `base.enabled` and/or `base.tf_enabled`. The
+first flag subscribes to the configured `geometry_msgs/Twist` command topic;
+the second publishes the configured TF topic and frames. Together they
+integrate the commanded planar velocity into `base_link -> sim_base`, stopping
+on timeout. The backend applies joystick scaling before publishing the
+command. Do not enable mock TF alongside another publisher for the same frame
+pair.
+
+## Robot description and visualization
+
+Set `description.enabled: true` in `config/mock.yaml` to publish the
+expanded `robotnik_description` Xacro on the configured description topic
+(default `/robot/robot_description`) using transient-local QoS. The package,
+Xacro path, namespace and prefix are configurable.
+
+For the optional simplified RViz visualization, run separately:
+
+```bash
+ros2 launch teleoperation_mock mock_visualization.launch.py
+```
+
+It reads `/robot/joint_states` by default (`joint_states_topic` overrides it)
+and starts `robot_state_publisher` and RViz (`rviz:=false` disables RViz).
+The simplified visualization is not the full robot description. Avoid TF or
+robot-description publisher conflicts with other systems.
+
+## Placeholders
+
+`config/mock.yaml` independently enables save/list/get/remove services with the
+real `manipulation_msgs` service types and configurable names. These
+are placeholders: they always report failure, not stored poses. The planning,
+trajectory execution, cancellation, pose execution and home callbacks are
+unwired stubs and do not provide ROS interfaces. The backend rejects those
+commands as unsupported. Do not enable a placeholder service if a real
+provider already owns its name.
+
+Set `status.enabled: true` in `config/mock.yaml` to publish mock HMI
+`robot_status` and `constraints` ROS messages. The backend remains unaware of
+whether mock or real providers are running and consumes the same status topics
+in both cases. The mock node does not launch or control the backend.

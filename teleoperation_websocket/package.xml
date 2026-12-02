@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>teleoperation_websocket</name>
+  <version>0.1.0</version>
+  <description>WebSocket transport for the teleoperation HMI.</description>
+  <maintainer email="dev@centauro.local">CENTAURO</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_python</buildtool_depend>
+  <depend>teleoperation_hmi_backend</depend>
+  <depend>rclpy</depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>webrtc_video_stream</exec_depend>
+  <exec_depend>python3-websockets</exec_depend>
+  <test_depend>python3-pytest</test_depend>
+  <export><build_type>ament_python</build_type></export>
+</package>

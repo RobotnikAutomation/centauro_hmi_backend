@@ -1,0 +1,88 @@
+mock_media_replay:
+  ros__parameters:
+    camera.enabled: false
+    camera.bag_path: /home/robot/teleop_ws/src/front_camera_10s
+    camera.bag_topic: /robot/front_rgbd_camera/color/image_raw
+    camera.topic: /robot/front_rgbd_camera/color/image_raw
+
+    scans.enabled: false
+    scans.bag_path: /home/robot/teleop_ws/src/scanners_point_cloud_10s
+    scans.bag_topic: /robot/laser/filtered_scan
+    scans.topic: /robot/laser/filtered_scan
+
+    pointcloud.enabled: false
+    pointcloud.bag_path: /home/robot/teleop_ws/src/front_camera_point_cloud_4s
+    pointcloud.bag_topic: /robot/top_3d_laser/points
+    pointcloud.topic: /robot/top_3d_laser/points
+
+mock_arm:
+  ros__parameters:
+    servo.enabled: false
+
+    joint_states.enabled: false
+    joint_states.topic: /robot/joint_states
+    servo.deadman_topic: /robot/arm/servo/deadman
+    servo.freedrive_topic: /robot/arm/servo/freedrive
+    servo.mode_topic: /robot/arm/servo/teleoperation_mode
+    servo.mode_state_topic: /robot/arm/servo/teleoperation_mode/state
+    servo.speed_topic: /robot/arm/servo/change_max_velocity_percentage
+    servo.joint_jog_topic: /robot/arm/servo/joint_teleoperation
+    servo.cartesian_jog_topic: /robot/arm/servo/cartesian_teleoperation
+    servo.enable_service: /robot/arm/servo/enable_arm_teleoperation
+    servo.disable_service: /robot/arm/servo/disable_arm_teleoperation
+    default_velocity_percentage: 0.1
+    planning_frame_id: robot_arm_base_link
+    ee_frame_id: robot_arm_tool0
+    command_timeout_sec: 0.5
+    update_hz: 20.0
+    joint_velocity_min: 0.1
+    joint_velocity_max: 2.0
+    initial_positions: [0.0, -1.5707963267948966, 0.0, -1.5707963267948966, 0.0, 0.0]
+
+mock_base:
+  ros__parameters:
+    base.enabled: false
+
+    base.tf_enabled: false
+    base.cmd_vel_topic: /robot/pad_teleop/cmd_vel
+    base.tf_topic: /tf
+    base.reference_frame: base_link
+    base.child_frame: sim_base
+    base.command_timeout_sec: 0.5
+    base.update_hz: 100.0
+
+mock_pose_services:
+  ros__parameters:
+    poses.save.enabled: false
+    poses.save.service: /robot/arm/database_pose_manager/save_arm_pose
+
+    poses.list.enabled: false
+    poses.list.service: /robot/pose_saver/list_poses_names
+
+    poses.get.enabled: false
+    poses.get.service: /robot/pose_saver/get_pose
+
+    poses.remove.enabled: false
+    poses.remove.service: /robot/pose_saver/remove_pose
+
+mock_description:
+  ros__parameters:
+    description.enabled: false
+    description.topic: /robot/robot_description
+    description.package: robotnik_description
+    description.xacro: robots/rbkairos/rbkairos_plus.urdf.xacro
+    description.namespace: robot
+    description.prefix: robot_
+
+mock_status:
+  ros__parameters:
+    status.enabled: false
+    status.topic: /centauro/hmi/robot_status
+    constraints.topic: /centauro/hmi/constraints
+    status.update_hz: 1.0
+    status.base: available
+    status.arm: available
+    status.tool: available
+    status.battery_percentage: 87.0
+    status.alarms: []
+    constraints.max_velocity_percentage: 10.0
