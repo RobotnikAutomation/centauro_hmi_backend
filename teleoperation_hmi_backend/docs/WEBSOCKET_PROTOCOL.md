@@ -323,10 +323,13 @@ Resume calls `std_srvs/Trigger` at `arm_goals.resume_service_name`, default
 `/robot/arm/manipulation_handle/resume_execution`. The ack returns
 `result.resume_id`; `arm_execution_resumed` reports that ID, request ID, success,
 and message/error. It is rejected while abort, resume, or a local workflow is
-pending. A resume timeout fails closed, and a late resume response cannot clear
-a newer stop. The operator must
-verify stopping before setting `operator_verified_stop: true`; this flag is an
-acknowledgement, not authentication or a hardware stop measurement.
+pending. A resume timeout reasserts the manager-wide stop and keeps new goals
+blocked. After the reasserted abort reaches a terminal outcome, resume may be
+retried only after verifying the robot stopped. A late response from the timed-out
+resume is stale and triggers another stop instead of clearing a newer block.
+The operator must verify stopping before setting `operator_verified_stop: true`;
+this flag is an acknowledgement, not authentication or a hardware stop
+measurement.
 
 Start the planner, universal interface, execution manager and controllers
 separately; named goals additionally require pose storage. No mock manipulation

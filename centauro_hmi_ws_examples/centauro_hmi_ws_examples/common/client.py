@@ -6,6 +6,7 @@ import uuid
 from weakref import WeakKeyDictionary
 
 import websockets
+from websockets.exceptions import ConnectionClosed
 
 
 _pending_messages = WeakKeyDictionary()
@@ -74,7 +75,7 @@ async def trajectory_deadman(socket):
             while True:
                 await asyncio.sleep(0.1)
                 await send_command(socket, 'arm.trajectory_deadman', active=True)
-        except (OSError, websockets.exceptions.ConnectionClosed) as exc:
+        except (OSError, ConnectionClosed) as exc:
             failure.append(exc)
             supervising_task.cancel()
 

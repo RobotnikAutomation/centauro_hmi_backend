@@ -752,7 +752,10 @@ def test_new_websocket_client_receives_current_real_robot_status():
     backend.real_status = type(
         'StatusBridge',
         (),
-        {'snapshot': lambda self: ({'robot_mode': {'mode': 7}}, [])},
+        {
+            'snapshot': lambda self: ({'robot_mode': {'mode': 7}}, []),
+            'snapshot_constraints': lambda self: None,
+        },
     )()
 
     asyncio.run(backend.frontend.connected(websocket))

@@ -810,8 +810,11 @@ class ArmGoalsBridge:
         error = future.exception()
         response = future.result() if error is None else None
         with self._lock:
-            self._resume_id = None
-            self._resume_deadline = None
+            # A late response must not clear a newer resume request's reservation.
+            if self._resume_id == resume_id:
+                self._resume_id = None
+                self._resume_deadline = None
+                self._resume_request_id = None
             current = generation == self._stop_generation and not self._stop_required
             success = response is not None and response.success and current
             if success:
@@ -833,11 +836,17 @@ class ArmGoalsBridge:
             })
 
     def _resume_timeout(self, resume_id, request_id):
-        self._request_stop('resume_response_timeout', None)
-        self._publish('arm_execution_resumed', {
-            'resume_id': resume_id, 'request_id': request_id, 'success': False,
-            'error': {'code': 'arm_resume_unconfirmed', 'message': 'Resume response timed out; manager block state is unknown'},
-        })
+        with self._lock:
+            # Reassert the stop and free this request slot; its late callback is still generation-checked.
+            if self._resume_id == resume_id:
+                self._resume_id = None
+                self._resume_deadline = None
+                self._resume_request_id = None
+            self._request_stop('resume_response_timeout', None)
+            self._publish('arm_execution_resumed', {
+                'resume_id': resume_id, 'request_id': request_id, 'success': False,
+                'error': {'code': 'arm_resume_unconfirmed', 'message': 'Resume response timed out; manager block state is unknown'},
+            })
 
     def initial_messages(self):
         with self._lock:

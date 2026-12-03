@@ -625,6 +625,48 @@ def test_resume_timeout_blocks_new_goals_and_late_response_is_not_success(clock)
     assert not action.goals
 
 
+def test_resume_timeout_releases_pending_slot_after_stop_reassertion(clock):
+    bridge, _, _, abort, resume, _ = make_bridge()
+    bridge.command('arm.resume_execution', {'operator_verified_stop': True}, 'resume')
+    clock[0] += 5.01
+    bridge._expire()
+    assert bridge._resume_id is None
+
+    handle = FakeHandle()
+    abort.future.set_result(handle)
+    handle.result.set_result(SimpleNamespace(
+        status=GoalStatus.STATUS_SUCCEEDED, result=SimpleNamespace(
+            success=True, error_code=0, message='stopped', execution_blocked=True, affected_goals=[])))
+    assert not bridge._stop_required
+
+    resume.call_async.return_value = Future()
+    retry = bridge.command('arm.resume_execution', {'operator_verified_stop': True}, 'resume-retry')
+    assert retry['accepted']
+    assert bridge._resume_id == retry['result']['resume_id']
+
+
+def test_late_timed_out_resume_does_not_clear_new_resume_request(clock):
+    bridge, _, _, abort, resume, _ = make_bridge()
+    bridge.command('arm.resume_execution', {'operator_verified_stop': True}, 'resume-old')
+    old_response = resume.call_async.return_value
+    clock[0] += 5.01
+    bridge._expire()
+
+    handle = FakeHandle()
+    abort.future.set_result(handle)
+    handle.result.set_result(SimpleNamespace(
+        status=GoalStatus.STATUS_SUCCEEDED, result=SimpleNamespace(
+            success=True, error_code=0, message='stopped', execution_blocked=True, affected_goals=[])))
+    assert not bridge._stop_required
+
+    resume.call_async.return_value = Future()
+    retry = bridge.command('arm.resume_execution', {'operator_verified_stop': True}, 'resume-new')
+    assert retry['accepted']
+    new_resume_id = retry['result']['resume_id']
+    old_response.set_result(SimpleNamespace(success=True, message='late'))
+    assert bridge._resume_id == new_resume_id
+
+
 def test_deadman_timer_uses_steady_clock_and_scaled_check_interval():
     from rclpy.clock import ClockType
 

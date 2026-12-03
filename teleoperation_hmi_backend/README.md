@@ -90,6 +90,10 @@ deployment access controls; the backend does not authenticate operators.
 Heartbeat recovery cannot resume an aborted goal: explicitly resume, then
 rearm and submit/plan/confirm a new goal. Local blocking/cancellation happen even
 when the manager is unavailable; unresolved stops remain explicit errors.
+A resume timeout reasserts the manager-wide stop and keeps new goals blocked.
+After that stop request reaches a terminal result, resume may be retried only
+after verifying the robot stopped; a late response from the timed-out request
+can trigger another stop but cannot clear a newer block.
 This backend-only watchdog cannot guarantee stopping on process/host failure,
 executor starvation or ROS communication loss. Use hardware/controller-side
 watchdogs for those failures.

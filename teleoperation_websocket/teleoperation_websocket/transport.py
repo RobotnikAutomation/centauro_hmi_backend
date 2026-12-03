@@ -17,6 +17,7 @@ class WebSocketTransport:
     async def start(self):
         try:
             websockets = importlib.import_module("websockets")
+            exceptions = importlib.import_module("websockets.exceptions")
         except ImportError as exc:
             raise RuntimeError("Falta la dependencia 'websockets'. Instala: sudo apt install python3-websockets") from exc
 
@@ -26,7 +27,7 @@ class WebSocketTransport:
             try:
                 async for raw in websocket:
                     await self.on_message(websocket, raw)
-            except websockets.exceptions.ConnectionClosed:
+            except exceptions.ConnectionClosed:
                 pass
             finally:
                 self.clients.discard(websocket)
@@ -45,11 +46,11 @@ class WebSocketTransport:
 
     async def send_to_client(self, client, raw):
         """Send a response, tolerating a peer that closed between receive/send."""
-        websockets = importlib.import_module("websockets")
+        exceptions = importlib.import_module("websockets.exceptions")
         try:
             await client.send(raw)
             return True
-        except websockets.exceptions.ConnectionClosed:
+        except exceptions.ConnectionClosed:
             return False
 
     async def stop(self):
