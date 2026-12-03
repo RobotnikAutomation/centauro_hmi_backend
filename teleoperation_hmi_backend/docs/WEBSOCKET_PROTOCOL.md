@@ -96,9 +96,9 @@ Mock replay validates selected bags on startup.
 
 ### Non-periodic commands
 
-Planning, trajectory execution, pose execution, home-setting and cancellation
-are not implemented by the current robot adapter and return
-`unsupported_command`. Optional mock pose-storage services return explicit
+Arm planning/execution/cancellation use the ROS arm bridge with mandatory
+confirmation. Home setting and `arm.plan_to_pose` remain unsupported.
+Optional mock pose-storage services return explicit
 failure; pose save/list/get/remove always use the configured ROS services.
 
 | Excel ID | Command | Additional payload | Immediate response | Effect |
@@ -108,21 +108,231 @@ failure; pose save/list/get/remove always use the configured ROS services.
 | H2B-005 | `teleoperation.set_mode` | `mode: string` | `ack`, with `accepted: true/false`. | Changes the teleoperation mode used to interpret subsequent commands. |
 | — | `teleoperation.set_reference_frame` | `mode: "cartesian_tcp" \| "cartesian_base"`, `frame_id: string` | `ack`, with `accepted: true/false`; success returns the selected mode and frame. | In real mode, updates the Servo `ee_frame_id` (TCP) or `planning_frame_id` (base) ROS parameter. Requires deadman released, freedrive inactive, and no active jog; the Servo applies the change in its next control-loop update. |
 | H2B-006 | `teleoperation.set_speed` | `percentage: number` | `ack`, with `accepted: true/false`. | Updates the maximum speed limit applicable to teleoperation movements. |
-| H2B-008, H2B-015 | `arm.plan_to_pose`, `arm.plan_to_joint_configuration` | Planning target and optional operation ID. | Rejected: `unsupported_command`. | Not implemented. |
-| H2B-009 | `arm.execute_trajectory`, `arm.execute_pending_trajectory` | Trajectory and optional operation ID. | Rejected: `unsupported_command`. | Not implemented. |
+| H2B-008, H2B-015 | `arm.plan_to_joint_configuration` and explicit goal formats below | Target and optional operation ID. | `ack` with operation/trajectory IDs. | Plans once and waits for confirmation; `arm.plan_to_pose` remains unsupported. |
+| H2B-009 | `arm.confirm_plan`, `arm.execute_trajectory`, `arm.execute_pending_trajectory` | Exact `operation_id`, `trajectory_id`. | `ack`, then confirmation outcome. | Approves the cached plan; uploaded trajectories and ID-less execution are rejected. |
 | — | `robot.model.get` | — | `ack` with the manifest in `result`. | Describes the available URDF model and its assets without transferring their bytes. |
 | — | `robot.model.download` | — | `ack` with the manifest in `result`, followed by `robot_model_chunk`. | Downloads the model ZIP in Base64 chunks. |
 | — | `tf.lookup` | `reference_frame: string`, `observed_frame: string`, optional `continuous: boolean` (false), `timeout_sec: number` (5.0) | `ack` with `result.observation_id`. | Read-only TF action; emits `tf_transform` feedback/result. |
 | — | `tf.cancel` | `observation_id: string` | `ack`, with `accepted: true/false`. | Requests cancellation of this connection's observation, including pending goals. |
 | — | `arm.save_pose` | `pose_name: string` | `ack` with `result.save_id` if accepted. | Captures the current arm pose via `database_pose_manager`; emits `pose_saved`. Also available as `poses.save`. |
-| H2B-010 | `poses.list`, `poses.get`, `poses.remove`, `poses.save`, `poses.execute` | Depends on the operation; saved-pose commands require `pose_name: string` | Service-backed operations return an ID then a completion event; `poses.execute` is unsupported. | Queries, retrieves, removes or saves poses through ROS services. |
+| H2B-010 | `poses.list`, `poses.get`, `poses.remove`, `poses.save`, `poses.execute` | Depends on the operation; saved-pose commands require `pose_name: string` | Storage operations return an ID then a completion event; execution returns operation/trajectory IDs. | `poses.execute` plans stored joints with ROS/ROS and waits for confirmation. |
 | H2B-011 | `home.set` | `pose: object`, `frame_id: string` | Rejected: `unsupported_command`. | Not implemented. |
-| H2B-014 | `operation.cancel` | `operation_id: string` | Rejected: `unsupported_command`. | Not implemented. |
+| H2B-014 | `operation.cancel`, `arm.cancel_plan` | Exact `operation_id`, `trajectory_id`. | `ack`, then cancellation outcome and terminal action result. | Discards pending plans or requests queued/active trajectory stopping. |
 
 See the [TF manager documentation](../../../hmi_tfs_manager/README.md)
 for the `tf_transform` schema, correlation, broadcasts, disconnect cancellation,
 error codes and timeout semantics. Positions are observed-frame coordinates in
 the reference frame; TF lookup timeout does not enforce transform freshness.
+
+### Approved arm goals
+
+All goal formats use `manipulation_msgs/action/MoveToNamedGoal` at
+`arm_goals.move_action_name`, default
+`/robot/arm/move_arm_universal_interface/move_to_named_goal`.
+
+| Command | Target fields |
+| --- | --- |
+| `arm.plan_to_named_pose`, `poses.execute` | `pose_name`: stored joint representation; omitted `pose_type` defaults to `JOINTS` |
+| `arm.plan_to_joint_configuration` | `positions`: exactly six finite joint positions |
+| `arm.plan_to_cartesian_quaternion` | `position: {x,y,z}`, `orientation: {x,y,z,w}` |
+| `arm.plan_to_cartesian_rpy` | `position: {x,y,z}`, `rotation: {roll,pitch,yaw}` |
+| `arm.plan_to_cartesian_euler_xyz` | `position: {x,y,z}`, `rotation: {x,y,z}` |
+
+Optional common fields are `operation_id`, `velocity`, `acceleration`,
+`planner_type`, `execution_type`, and paired `start_pose_name`/`start_pose_type`.
+Velocity/acceleration default to `arm_goals.default_velocity` and
+`arm_goals.default_acceleration` (both `0.2`, in rad/s and rad/s squared).
+ROS joint-space planning scales these using configured joint limits. Joint order
+matches stored poses; the backend does not permute positions. Cartesian values
+use the planner's configured reference frame/TCP, metres and radians, with no
+backend TF conversion. Euler XYZ retains the universal interface's
+`tf2::Quaternion::setEuler(x,y,z)` convention, not an assumed RPY alias.
+Quaternion normalization is owned by the universal interface.
+
+Planner/execution selections default independently to `ROS`. Other combinations,
+non-joint named representations, attempts to disable execution approval,
+ambiguous targets, unsupported fields/frame overrides, invalid numbers and zero
+quaternions are rejected explicitly. Named goals forward the name; the universal
+interface reads stored joints. Missing joints fail rather than falling back to
+Cartesian data.
+
+Start `arm.trajectory_deadman` on the same connection **before** submitting any
+goal, then maintain it throughout planning, review and execution (see below).
+
+```json
+{"type":"command","request_id":"plan-1","payload":{"name":"arm.plan_to_named_pose","pose_name":"inspection_home"}}
+{"type":"ack","request_id":"plan-1","timestamp":0.0,"payload":{"name":"arm.plan_to_named_pose","accepted":true,"result":{"operation_id":"operation-uuid","trajectory_id":"action-goal-uuid"}}}
+```
+
+Acceptance confirms local dispatch, not ROS goal acceptance or planning success.
+The `trajectory_id` is the UUID generated for the universal action; it cannot
+be supplied/replaced by the client. At most one backend approval workflow is
+active. Events may arrive before an ack, so clients must retain/correlate them.
+
+`planned_trajectory` broadcasts follow the reliable transient-local
+`ArmTrajectoryPreview` topic at `arm_goals.preview_topic_name`. Payload fields:
+
+- `operation_id`, `trajectory_id`, original planning `request_id`, `state`,
+  and `approvable`.
+- `display_trajectory`: the full ROS `DisplayTrajectory` represented as JSON,
+  including `model_id`, `trajectory_start`, and the `trajectory` array. Robot
+  trajectories retain joint and multi-DOF headers, names, points, velocities,
+  accelerations, effort and exact `{sec,nanosec}` duration stamps.
+- `trajectory`: the first robot trajectory's `joint_trajectory` projection for
+  convenient joint playback, or null when cleared. It is preview data only.
+
+`arm.get_planned_trajectory` with both exact IDs returns the same snapshot in
+`ack.payload.result`; it does not plan. Newly connected clients receive current
+previews. Unknown external retained previews have `operation_id: null` and
+`approvable: false`; backend restart does not recover ownership of old actions.
+
+Only a ready `WAITING_FOR_APPROVAL` plan is confirmable:
+
+```json
+{"type":"command","request_id":"confirm-1","payload":{"name":"arm.confirm_plan","operation_id":"operation-uuid","trajectory_id":"action-goal-uuid"}}
+{"type":"command","request_id":"cancel-1","payload":{"name":"arm.cancel_plan","operation_id":"operation-uuid","trajectory_id":"action-goal-uuid"}}
+```
+
+Confirmation calls `ApproveArmTrajectory` at `arm_goals.approve_service_name`
+with the displayed UUID. `arm.execute_trajectory` and
+`arm.execute_pending_trajectory` are aliases requiring the same identifiers;
+they cannot execute arbitrary client-uploaded trajectories. Confirmation cannot
+change planner/execution selection. `arm_plan_confirmation` reports the service
+outcome with IDs, confirmation `request_id`, `success`, `message`/`error`.
+Approval acceptance is one-shot and does not imply movement succeeded.
+
+`arm.cancel_plan` and `operation.cancel` request standard universal-action
+cancellation, including goals awaiting acceptance. `arm_plan_cancellation`
+reports cancellation acceptance or error with the cancellation request ID;
+`final: false` means stopping is not yet confirmed. Before approval cancellation
+discards the plan; after approval the manager removes queued requests or forwards
+stopping to the controller. These commands are not emergency stops.
+
+`operation_status` carries IDs, original planning `request_id`, `state`, `status`,
+`final`, selected route/pose type, and terminal `success`/numeric `code`.
+Phases are `SUBMITTING`, `PLANNING`, `WAITING_FOR_APPROVAL`, `QUEUED`, `EXECUTING`,
+and `STOPPING`; uncertain outcomes may report `UNKNOWN`. Final statuses are
+`succeeded`, `cancelled`, and `failed`. No progress percentage is inferred.
+`FINISHED` clears the plan display, but only the action result establishes the
+terminal outcome. Upstream result codes are preserved, including validation
+failure `-81`, manager-wide abort `-83`, and unconfirmed stopping `-82`/`-108`.
+
+All connected clients may cancel exact backend-owned IDs. Confirmation requires
+a fresh trajectory heartbeat from the confirming connection and transfers
+supervision to it. Losing the supervisor stops the workflow, as described below.
+Shutdown requests cancellation but does not claim stop confirmation without a result.
+Immediate errors include `invalid_arm_goal`, `arm_action_unavailable`,
+`arm_goal_busy`, `duplicate_arm_operation`, `unknown_arm_plan`,
+`arm_plan_not_approvable`, and `arm_execution_blocked`.
+`arm_goals.response_timeout_sec` (5 seconds) bounds acceptance and service/cancel
+responses, not planning/execution. A lost acceptance/result reserves the
+workflow because stopping is unknown. Late acceptance is canceled. An approval
+timeout requests cancellation because motion may already have started; do not
+retry approval or assume the robot stayed still.
+
+### Trajectory deadman
+
+```json
+{"type":"command","payload":{"name":"arm.trajectory_deadman","active":true}}
+{"type":"command","payload":{"name":"arm.trajectory_deadman","active":false}}
+```
+
+- Send `active: true` at **10 Hz**, before goal submission and until the terminal
+  action result, including waiting for acceptance, planning, review and queueing.
+  `active` must be a boolean; no other payload fields except `name` are allowed.
+- Accepted heartbeats have **no ack**; invalid/rejected heartbeats produce
+  `error`. They require a WebSocket connection. Missing/inactive/stale
+  authorization rejects planning or confirmation with `trajectory_deadman_required`.
+- Freshness uses backend monotonic receipt time. A gap **greater than**
+  `command_timeout_sec` (default **0.5 seconds**, shared with teleoperation)
+  expires authorization. The steady-clock watchdog checks at
+  `min(0.05, command_timeout_sec / 5)` seconds, even if ROS simulation time stops.
+  WebSocket ping/pong and client timestamps cannot renew authorization.
+- This endpoint and `teleoperation.deadman` are independent; neither renews
+  the other. Trajectory supervision does not require teleoperation enable.
+- The submitting connection supervises immediately. A different connection
+  must establish its own heartbeat before confirming; successful approval
+  dispatch atomically transfers supervision. Keep both connections alive
+  until handover. Synchronous dispatch failure retains the original supervisor;
+  after dispatch, the new supervisor remains responsible even while approval
+  acceptance is uncertain.
+- Supervisor expiry, `active: false`, or disconnect invokes the **same
+  manager-wide stop as `arm.abort_execution`**. Local approvals are invalidated,
+  local goals are canceled, and new workflows are locally blocked before ROS
+  dispatch. Idle/unrelated clients cannot stop another workflow by releasing,
+  disconnecting or expiring. Independent ROS goals are not supervised, but the
+  manager-wide stop intentionally also affects them.
+- Heartbeat recovery never resumes an aborted plan. Verify stopping, explicitly
+  resume, then establish a fresh heartbeat and submit/plan/confirm a **new goal**.
+  Terminal action results disarm supervision. Reconnecting does not inherit it.
+- The ownerless ROS JSON command topic cannot submit goals or confirm plans.
+  Queries, cancellation, abort and explicit resume remain available there.
+  Native ROS clients of the universal interface are unchanged.
+
+`trajectory_deadman_status` is broadcast on authorization/ownership changes,
+expiry and completion, not every heartbeat; a snapshot is sent on connection.
+Its payload contains `operation_id`/`trajectory_id` (null when unbound), `active`,
+`reason`, `timeout_sec`, `stop_requested`, and `abort_id` (null unless requesting
+a stop, otherwise matching the abort feedback/results). This is a shared observation,
+not proof that the receiving client owns authorization. Reasons include
+`active`, `released`, `goal_submitted`, `confirmation_supervisor`,
+`trajectory_deadman_timeout`, `trajectory_deadman_released`,
+`trajectory_deadman_disconnected`, `operation_finished`, and
+`resume_requires_fresh_heartbeat`.
+
+This backend-only watchdog is **not safety-rated or an emergency stop**.
+Backend/host failure, executor starvation or ROS communication loss can prevent
+it requesting a stop. Use an independent hardware/controller watchdog when
+those failures must also stop motion. Watchdog expiry is not confirmed stopping;
+continue following action/abort outcomes.
+
+### Arm-wide abort and resume
+
+```json
+{"type":"command","request_id":"abort-1","payload":{"name":"arm.abort_execution"}}
+{"type":"command","request_id":"resume-1","payload":{"name":"arm.resume_execution","operator_verified_stop":true}}
+```
+
+Abort calls `AbortArmTrajectories` at `arm_goals.abort_action_name`, default
+`/robot/arm/manipulation_handle/abort_arm_trajectories`. The ack returns
+`result.abort_id`; `arm_execution_aborted` reports that ID, request ID, success,
+final flag, manager error code/message, `execution_blocked`, and
+`affected_trajectory_ids` (manager action UUIDs, not universal action UUIDs).
+The backend also requests cancellation of its own pending approval workflow.
+`arm_execution_status` forwards manager feedback with `abort_id`, request ID,
+`state` (such as `STOPPING`) and `final: false`.
+Abort feedback/results also contain `reasons`, including `operator_abort` or
+the trajectory deadman trigger. Automatic stops have no invented request ID.
+The Abort button must send `arm.abort_execution`, not release another client's
+deadman; Abort works from any client without heartbeat authorization.
+
+Local cancellation and blocking still happen if the manager is unavailable.
+Known-unsent/rejected aborts and failed local cancellations are retried on a
+bounded cadence. Unknown abort acceptance is retained, not duplicated;
+`arm_abort_unconfirmed` means stopping remains unconfirmed.
+
+The manager targets all active/queued ROS trajectories it owns, including
+requests from other ROS clients and legacy unvalidated requests. New dispatches
+are blocked until explicit resume. Aborted queued trajectories are not replayed.
+Direct controller goals and already running URScript movements are not stopped;
+queued URScript requests remain blocked. Abort success requires the manager's
+terminal outcome and confirmed controller stopping. Unconfirmed outcomes remain
+errors and keep dispatch blocked. A lost abort response is not proof of stopping.
+
+Resume calls `std_srvs/Trigger` at `arm_goals.resume_service_name`, default
+`/robot/arm/manipulation_handle/resume_execution`. The ack returns
+`result.resume_id`; `arm_execution_resumed` reports that ID, request ID, success,
+and message/error. It is rejected while abort, resume, or a local workflow is
+pending. A resume timeout fails closed, and a late resume response cannot clear
+a newer stop. The operator must
+verify stopping before setting `operator_verified_stop: true`; this flag is an
+acknowledgement, not authentication or a hardware stop measurement.
+
+Start the planner, universal interface, execution manager and controllers
+separately; named goals additionally require pose storage. No mock manipulation
+features are added. Interface parameters must be fully qualified; timeouts and
+default speeds must be positive and finite. Restrict network/ROS access to
+motion-control commands; there is no built-in authentication/TLS.
 
 ### Database pose capture
 
@@ -254,6 +464,7 @@ backend only responds with `error` if it cannot process them.
 | Excel ID | Command | Additional payload | Send frequency | Effect | When messages stop |
 | --- | --- | --- | --- | --- | --- |
 | H2B-002 | `teleoperation.deadman` | `active: boolean` | **10 Hz** recommended; the interval must always be less than `0.5 s`. | Maintains the operator's motion authorization while `active` is `true`. | After `0.5 s` by default, revokes authorization, stops motion, and emits `teleoperation_status` with `active: false` and `reason: "deadman_timeout"`. |
+| — | `arm.trajectory_deadman` | `active: boolean` | **10 Hz**, from before goal submission until terminal result. | Authorizes only this connection's approved arm workflow, separately from teleoperation. | Supervisor expiry, release or disconnect requests manager-wide abort and blocks execution until explicit resume. |
 | H2B-003 | `arm.joint_jog` | `velocities: [v0, v1, v2, v3, v4, v5]` | **10 Hz** while moving. | Requests velocities for each joint, subject to limits and safety constraints. | After `0.5 s` by default, sets joint velocities to zero. The session and deadman remain active if deadman messages continue to arrive. |
 | H2B-004 | `arm.cartesian_jog` | `frame_id: string`, `twist: {"linear": [x, y, z], "angular": [rx, ry, rz]}` | **10 Hz** while moving. | Requests a Cartesian velocity relative to the selected TCP or base frame. Use `teleoperation.set_reference_frame` to change those frame names; the requested frame must match one of the selected frames. | After `0.5 s` by default, sets velocities to zero. The session and deadman remain active if deadman messages continue to arrive. |
 | — | `base.joystick` | `twist: {"linear": [x, y, 0], "angular": [0, 0, yaw]}` | Periodically while controlling the base; interval must remain below `command_timeout_sec`. | Scales normalized planar axes and publishes `geometry_msgs/Twist` to `/robot/pad_teleop/cmd_vel` at `base_cmd_vel_hz` (100 Hz by default). | Publishes zero velocity; a separately enabled mock base holds its last pose. |
@@ -332,6 +543,7 @@ Messages emitted by the backend use the same JSON envelope
 | — | `ack` | Immediate response to non-periodic commands. | `name`, `accepted: boolean`; `operation_id` when applicable; optional `result` to return query data; optional `error` when `accepted` is `false`. Confirms receipt and the outcome of the request, not completion of an operation. It is part of the WebSocket envelope and has no separate row in the Excel spreadsheet. |
 | — | `error` | Envelope error or a periodic command that cannot be processed. | `code`, `message`, and `name` when known. It is part of the WebSocket envelope and has no separate row in the Excel spreadsheet. |
 | — | `teleoperation_status` | When teleoperation starts, ends, or its effective state changes. | `enabled`, `active`, `deadman`, `freedrive`, `mode`, `speed_percentage`, safety state, and `reason`. The Excel spreadsheet does not define a specific equivalent B2H message. |
+| — | `trajectory_deadman_status` | On connection and trajectory authorization/ownership changes. | `operation_id`, `trajectory_id`, `active`, `reason`, `timeout_sec`, `stop_requested`, `abort_id`; see trajectory deadman section. |
 | B2H-001, B2H-002 | `telemetry` | Periodic. | Joint feedback and effective teleoperation state. |
 | — | `tf_frames` | On every connection and whenever the discovered frame list changes. | `frames`: sorted, unique TF frame names, including roots. |
 | B2H-011 | `robot_status` | On change when ROS status is available. | Latest available `base_status`, `robot_mode`, `robot_program_running`, `safety_mode`, `tool_data`, `safety_module_status`, and `battery` fields; `battery_percentage` is copied from `battery.level`. |
@@ -646,10 +858,10 @@ that are not yet described as WebSocket messages in this contract:
 `teleoperation.enable` corresponds to H2B-013 and `operation.cancel` to H2B-014
 in the Excel spreadsheet.
 
-Periodic commands (`teleoperation.deadman`, `arm.joint_jog`,
+Periodic commands (`teleoperation.deadman`, `arm.trajectory_deadman`, `arm.joint_jog`,
 `arm.cartesian_jog`, and `teleoperation.freedrive`) do not generate an `ack` when
 accepted. The HMI must use
-`telemetry`, `constraints`, and `teleoperation_status` to determine the
+`telemetry`, `constraints`, `teleoperation_status`, and `trajectory_deadman_status` to determine the
 effective state. The backend only responds with `error` if it cannot accept one of
 these commands.
 
@@ -661,7 +873,7 @@ Default values:
 | --- | --- |
 | Backend → HMI telemetry and streams | `telemetry_hz: 20 Hz` (every 50 ms) |
 | Telemetry and operation status | `20 Hz` while an operation is active |
-| Deadman timeout | `0.5 s` |
+| Teleoperation and trajectory deadman timeout | `command_timeout_sec: 0.5 s` |
 | Jog timeout | `0.5 s` |
 | Freedrive timeout | `0.5 s` |
 | Recommended deadman and jog frequency | `10 Hz` (every 100 ms) |
@@ -674,7 +886,7 @@ On each `telemetry_hz` cycle, the WebSocket emits four messages:
 - `robot_status`: overall robot status.
 - `tool_camera`: tool camera image or stream, using the encoding negotiated for the deployment.
 
-### Deadman rule
+### Teleoperation deadman rule
 
 For manual jogging, the HMI must continuously send `teleoperation.deadman`
 with `active: true` **and** the jog command. To use freedrive, it must

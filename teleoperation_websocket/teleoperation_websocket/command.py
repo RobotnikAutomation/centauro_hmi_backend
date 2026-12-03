@@ -5,6 +5,7 @@ from .protocol import encode, message
 
 PERIODIC_COMMANDS = {
     'teleoperation.deadman',
+    'arm.trajectory_deadman',
     'arm.joint_jog',
     'arm.cartesian_jog',
     'arm.cartesian_target',

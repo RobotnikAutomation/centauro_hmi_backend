@@ -27,8 +27,28 @@ by this package.
 Decoded commands are handled by the backend's `execute_command` method. It
 returns the command result, any immediate events, and optional model chunks;
 the adapter sends the response before publishing those events. An opaque owner
-identifies client-scoped TF observations and is passed to `disconnect_owner`
+identifies client-scoped TF observations and trajectory supervision, and is passed to `disconnect_owner`
 when the client disconnects.
+
+Arm goal commands are routed to the backend's ROS arm bridge, not the Servo
+adapter. Named poses default to stored joints and ROS/ROS execution; direct
+joint, quaternion, RPY and XYZ Euler goals also require plan confirmation.
+`planned_trajectory` and operation/control outcomes use the existing event
+broadcasts. Send the separate periodic `arm.trajectory_deadman` (`active: true`)
+at 10 Hz before submitting a goal and throughout planning, review and execution.
+It shares the teleoperation timeout (`command_timeout_sec`, default 0.5 s),
+but not authorization. Accepted heartbeats have no ack.
+
+Any client may cancel exact backend-owned plan IDs. Confirmation requires the
+confirming connection's fresh heartbeat and transfers supervision to it.
+Supervisor heartbeat expiry, release or disconnect requests manager-wide abort;
+an unrelated client's disconnect does not. Recovery needs explicit resume,
+a fresh heartbeat and a new workflow. The backend owns all watchdog logic;
+this transport only forwards commands and connection lifecycle notifications.
+It is not a safety-rated watchdog: backend/host failure or ROS loss can prevent
+stop delivery. The manager-wide abort and
+explicit operator resume commands are described in the
+[protocol](../teleoperation_hmi_backend/docs/WEBSOCKET_PROTOCOL.md).
 
 The transport requires `python3-websockets`. Its tests are run with
 `colcon test --packages-select teleoperation_websocket` in a sourced workspace.
