@@ -16,6 +16,8 @@ def test_frontend_uses_node_parameter_overrides():
         'websocket_host': '0.0.0.0',
         'websocket_port': 9000,
         'websocket_ping_timeout_sec': 45.0,
+        'webrtc.config_package': '',
+        'webrtc.config_file': '',
     }
     node = Mock()
     node.get_parameter.side_effect = lambda name: SimpleNamespace(value=parameters[name])

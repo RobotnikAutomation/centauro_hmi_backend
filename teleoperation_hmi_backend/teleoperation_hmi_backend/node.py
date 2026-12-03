@@ -28,6 +28,7 @@ from .ik_bridge import CartesianIkBridge
 from .tf_frames import TfFramesBridge
 from .tf_observation import TfObservationBridge
 from .pose_saving import PoseSavingBridge
+from .arm_goals import ArmGoalsBridge, COMMANDS as ARM_COMMANDS, PARAMETER_DEFAULTS as ARM_DEFAULTS
 from .point_cloud import DEFAULT_SCANS_TOPIC, DEFAULT_POINTCLOUD_TOPIC, LivePointCloudBridge
 
 @dataclass
@@ -92,6 +93,12 @@ class HmiBackend(Node):
         self.declare_parameter(
             'pose_saving.remove_service_name', '/robot/pose_saver/remove_pose',
         )
+        for parameter_name, default in ARM_DEFAULTS.items():
+            self.declare_parameter(f'arm_goals.{parameter_name}', default)
+        command_timeout_sec = self.get_parameter('command_timeout_sec').value
+        if (isinstance(command_timeout_sec, bool) or not math.isfinite(command_timeout_sec)
+                or command_timeout_sec <= 0.0):
+            raise ValueError('command_timeout_sec must be finite and greater than zero')
         base_max_linear_speed, base_max_angular_speed = load_pad_speed_limits(
             self.get_parameter('robot.pad_model').value,
             self.get_parameter('robot.pad_config_package').value,
@@ -99,7 +106,7 @@ class HmiBackend(Node):
         )
         self.robot = RobotnikTeleoperationRobot(
             self,
-            float(self.get_parameter('command_timeout_sec').value),
+            float(command_timeout_sec),
             joint_states_topic=str(self.get_parameter('robot.joint_states_topic').value),
             teleoperation_node_name=str(self.get_parameter('robot.teleoperation_node_name').value),
             base_cmd_vel_topic=str(self.get_parameter('robot.base_cmd_vel_topic').value),
@@ -159,6 +166,11 @@ class HmiBackend(Node):
             remove_service_name=str(
                 self.get_parameter('pose_saving.remove_service_name').value,
             ),
+        )
+        self.arm_goals = ArmGoalsBridge(
+            self, self.publish_event,
+            {name: self.get_parameter(f'arm_goals.{name}').value for name in ARM_DEFAULTS},
+            command_timeout_sec=float(command_timeout_sec),
         )
         self.tf_observation = TfObservationBridge(
             self, self.publish_event, str(self.get_parameter('tf.action_name').value),
@@ -244,11 +256,13 @@ class HmiBackend(Node):
             self._last_real_constraints = constraints
             messages.append(('constraints', constraints))
         messages.append(('tf_frames', self.tf_frames.snapshot()))
+        messages.extend(self.arm_goals.initial_messages())
         return messages
 
     def disconnect_owner(self, owner: object) -> None:
-        """Cancel operations owned by a disconnected transport client."""
+        """Cancel TF observations and revoke any trajectory supervision."""
         self.tf_observation.cancel_owner(owner)
+        self.arm_goals.disconnect_owner(owner)
 
     def telemetry_messages(self) -> list[tuple[str, dict[str, Any]]]:
         """Collect one transport-independent telemetry batch."""
@@ -296,7 +310,9 @@ class HmiBackend(Node):
                     'accepted': False,
                     'error': {'code': 'robot_model_error', 'message': str(exc)},
                 })
-        if name in ('arm.cartesian_target', 'arm.cartesian_target.reset'):
+        if name in ARM_COMMANDS:
+            result = self.arm_goals.command(name, payload, request_id, owner)
+        elif name in ('arm.cartesian_target', 'arm.cartesian_target.reset'):
             ik_bridge = getattr(self, 'ik_bridge', None)
             if ik_bridge is None:
                 return CommandOutcome({
@@ -439,6 +455,7 @@ class HmiBackend(Node):
         if self._shutting_down:
             return
         self._shutting_down = True
+        self.arm_goals.shutdown()
         if not self.loop.is_closed():
             self.loop.call_soon_threadsafe(self.loop.stop)
         self._loop_thread.join(timeout=2.0)

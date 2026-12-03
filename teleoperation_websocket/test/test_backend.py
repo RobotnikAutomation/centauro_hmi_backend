@@ -64,6 +64,8 @@ def make_backend():
     backend._last_real_robot_status = None
     backend.tf_frames = Mock()
     backend.tf_observation = Mock()
+    backend.arm_goals = Mock()
+    backend.arm_goals.initial_messages.return_value = []
     backend.tf_frames.snapshot.return_value = {'frames': []}
     backend._last_tf_frames = None
     backend.inbound_stats = InboundStats()
@@ -101,7 +103,7 @@ def test_backend_reads_resource_locations_from_ros_parameters(tmp_path, monkeypa
     robot_factory = Mock()
     monkeypatch.setattr(backend_module, 'RobotnikTeleoperationRobot', robot_factory)
     for name in ('LivePointCloudBridge', 'RealStatusBridge', 'PoseSavingBridge',
-                 'TfFramesBridge', 'TfObservationBridge', 'CartesianIkBridge'):
+                 'TfFramesBridge', 'TfObservationBridge', 'CartesianIkBridge', 'ArmGoalsBridge'):
         if name == 'RealStatusBridge':
             monkeypatch.setattr(backend_module.RealStatusBridge, '__init__', lambda *args: None)
         else:
@@ -151,6 +153,36 @@ def test_decoded_tf_command_keeps_request_and_owner():
     backend.tf_observation.command.assert_called_once_with(payload, 'req-1', owner)
 
 
+@pytest.mark.parametrize('name', [
+    'arm.plan_to_named_pose', 'poses.execute', 'arm.plan_to_joint_configuration',
+    'arm.plan_to_cartesian_quaternion', 'arm.plan_to_cartesian_rpy',
+    'arm.plan_to_cartesian_euler_xyz', 'arm.get_planned_trajectory',
+    'arm.confirm_plan', 'arm.execute_trajectory', 'arm.execute_pending_trajectory',
+    'arm.cancel_plan', 'operation.cancel', 'arm.abort_execution', 'arm.resume_execution',
+    'arm.trajectory_deadman',
+])
+def test_arm_commands_route_to_ros_bridge_without_servo_or_transport_ownership(name):
+    backend = make_backend()
+    backend.arm_goals.command.return_value = {'accepted': True, 'result': {'operation_id': 'arm-1'}}
+    payload = {'name': name, 'operation_id': 'arm-1'}
+    owner = object()
+    result = asyncio.run(backend.execute_command(name, payload, 'req-arm', owner))
+    backend.arm_goals.command.assert_called_once_with(name, payload, 'req-arm', owner)
+    backend.robot.command.assert_not_called()
+    assert result.result['accepted']
+
+
+def test_reconnect_receives_current_arm_preview_and_disconnect_revokes_supervision():
+    backend = make_backend()
+    preview = {'operation_id': 'arm-1', 'trajectory_id': 'plan-1'}
+    backend.arm_goals.initial_messages.return_value = [('planned_trajectory', preview)]
+    assert ('planned_trajectory', preview) in backend.initial_messages()
+    owner = object()
+    backend.disconnect_owner(owner)
+    backend.arm_goals.disconnect_owner.assert_called_once_with(owner)
+    backend.arm_goals.shutdown.assert_not_called()
+
+
 def test_decoded_model_download_returns_chunks_to_adapter():
     backend = make_backend()
     outcome = asyncio.run(backend.execute_command('robot.model.download', {}))
@@ -169,6 +201,7 @@ def test_disconnect_owner_cancels_owned_observations():
     backend.disconnect_owner(owner)
 
     backend.tf_observation.cancel_owner.assert_called_once_with(owner)
+    backend.arm_goals.disconnect_owner.assert_called_once_with(owner)
 
 
 def test_event_is_forwarded_to_ros_and_registered_listeners():
@@ -719,7 +752,10 @@ def test_new_websocket_client_receives_current_real_robot_status():
     backend.real_status = type(
         'StatusBridge',
         (),
-        {'snapshot': lambda self: ({'robot_mode': {'mode': 7}}, [])},
+        {
+            'snapshot': lambda self: ({'robot_mode': {'mode': 7}}, []),
+            'snapshot_constraints': lambda self: None,
+        },
     )()
 
     asyncio.run(backend.frontend.connected(websocket))
@@ -970,6 +1006,7 @@ def test_shutdown_stops_loop_and_destroys_node(monkeypatch):
     backend.loop.is_closed.return_value = False
     backend._loop_thread = Mock()
     backend._loop_thread.is_alive.return_value = False
+    backend.arm_goals = Mock()
     destroy = Mock()
     monkeypatch.setattr(node_module.Node, 'destroy_node', destroy)
 
@@ -977,4 +1014,5 @@ def test_shutdown_stops_loop_and_destroys_node(monkeypatch):
 
     backend.loop.call_soon_threadsafe.assert_called_once_with(backend.loop.stop)
     backend._loop_thread.join.assert_called_once_with(timeout=2.0)
+    backend.arm_goals.shutdown.assert_called_once_with()
     destroy.assert_called_once_with()

@@ -43,8 +43,92 @@ ROS clients may publish JSON commands on `/centauro/hmi/command` and consume
 JSON state and events on `/centauro/hmi/state` and `/centauro/hmi/events`.
 The backend also publishes normalized arm feedback on `/joint_states`.
 Service-backed pose save/list/get/remove operations depend on their configured
-ROS services. Commands for planning, trajectory execution, pose execution and
-home setting are currently rejected as unsupported.
+ROS services. Approved arm planning/execution uses the universal arm interface;
+home setting and the ambiguous `arm.plan_to_pose` command remain unsupported.
+
+## Approved arm movement
+
+The `arm_goals` bridge forwards named, joint, quaternion, RPY and XYZ Euler
+targets to `MoveToNamedGoal`. Named requests need only `pose_name`: the universal
+interface reads stored joints, plans in ROS joint space, and executes through
+ROS controllers. Optional `planner_type` and `execution_type` default to `ROS`;
+other routes are explicitly rejected until their upstream approval support is
+available. All requests require approval; no automatic execution or uploaded
+trajectory execution is supported.
+
+The backend never performs database lookup/IK/planning itself and does not
+launch the planner, universal interface, manager or pose saver. Start these
+production providers separately. No corresponding mock features are provided.
+Missing providers produce explicit unavailable errors.
+
+Planning returns `operation_id` and `trajectory_id` (the universal action UUID).
+The generated `planned_trajectory` event includes the complete display
+trajectory and an `approvable` flag. Confirm the exact IDs with
+`arm.confirm_plan`; cancel with `arm.cancel_plan` or `operation.cancel`. Any
+connected client can review/cancel backend-owned operations. Confirmation
+requires that connection's fresh trajectory heartbeat and transfers supervision
+to it. Approval success is not execution success:
+continue tracking `operation_status` to its terminal result.
+
+Send `arm.trajectory_deadman` with `active: true` at **10 Hz** on the submitting
+connection before sending any goal, throughout planning/review, and until the
+terminal result. This is separate from `teleoperation.deadman`; both use
+`command_timeout_sec` (default **0.5 s**). Expiry, release (`active: false`) or
+supervisor disconnect invokes the same manager-wide stop as the Abort button.
+An unrelated idle connection cannot stop a workflow this way. For handover,
+keep the submitter alive until another heartbeat-authorized connection confirms.
+`trajectory_deadman_status` reports changes and is included in initial snapshots;
+valid periodic heartbeats have no ack. Receipt time is monotonic, and the watchdog
+uses steady time even if ROS simulation time stops.
+
+`arm.abort_execution` calls the execution manager to stop all its active/queued
+ROS trajectories, regardless of submitting client, and block new dispatches.
+It does not stop direct controller submissions or active URScript movement.
+`arm.resume_execution` requires `operator_verified_stop: true` after an operator
+verifies the robot stopped. Abort/cancellation are not emergency stops. Use
+deployment access controls; the backend does not authenticate operators.
+Heartbeat recovery cannot resume an aborted goal: explicitly resume, then
+rearm and submit/plan/confirm a new goal. Local blocking/cancellation happen even
+when the manager is unavailable; unresolved stops remain explicit errors.
+A resume timeout reasserts the manager-wide stop and keeps new goals blocked.
+After that stop request reaches a terminal result, resume may be retried only
+after verifying the robot stopped; a late response from the timed-out request
+can trigger another stop but cannot clear a newer block.
+This backend-only watchdog cannot guarantee stopping on process/host failure,
+executor starvation or ROS communication loss. Use hardware/controller-side
+watchdogs for those failures.
+
+| Parameter | Default |
+| --- | --- |
+| `arm_goals.move_action_name` | `/robot/arm/move_arm_universal_interface/move_to_named_goal` |
+| `arm_goals.approve_service_name` | `/robot/arm/move_arm_universal_interface/approve_plan` |
+| `arm_goals.preview_topic_name` | `/robot/arm/move_arm_universal_interface/planned_trajectory` |
+| `arm_goals.abort_action_name` | `/robot/arm/manipulation_handle/abort_arm_trajectories` |
+| `arm_goals.resume_service_name` | `/robot/arm/manipulation_handle/resume_execution` |
+| `arm_goals.response_timeout_sec` | `5.0` seconds |
+| `arm_goals.default_velocity` | `0.2` rad/s |
+| `arm_goals.default_acceleration` | `0.2` rad/s squared |
+| `command_timeout_sec` | `0.5` seconds, shared independent teleoperation/trajectory watchdogs |
+
+Interface names must be fully qualified. Timeouts and speeds must be positive
+and finite. Planning, approval expiry, execution and controller-stop deadlines
+remain owned by the universal interface and execution manager.
+
+Approved goal submission and confirmation require a WebSocket owner and
+heartbeat; ownerless ROS JSON motion commands are rejected. Use the persistent
+[WebSocket examples](../centauro_hmi_ws_examples/README.md). Read-only queries,
+cancellation, abort and explicit resume still accept ROS JSON commands, e.g.:
+
+```bash
+ros2 topic pub --once /centauro/hmi/command std_msgs/msg/String \
+  '{data: "{\"request_id\":\"abort-1\",\"payload\":{\"name\":\"arm.abort_execution\"}}"}'
+ros2 topic echo /centauro/hmi/events
+```
+
+Native ROS clients of the upstream universal interface are unchanged and are
+not supervised by the backend heartbeat. For these services/actions, see the
+[universal interface](../../../manipulation/move_arm_universal_interface/README.md)
+and [manager](../../../manipulation/manipulation_handle/README.md).
 
 For WebSocket messages, image and point-cloud formats, and command semantics
 see [WEBSOCKET_PROTOCOL.md](docs/WEBSOCKET_PROTOCOL.md). Run only one backend

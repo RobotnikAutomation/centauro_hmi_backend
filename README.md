@@ -17,9 +17,13 @@ be available in the workspace or a sourced overlay.
 ```bash
 source /opt/ros/jazzy/setup.bash
 cd "$ROS_WS"
-colcon build --packages-up-to teleoperation_websocket teleoperation_mock centauro_hmi_ws_examples
+colcon build --packages-up-to manipulation_handle move_arm_universal_interface teleoperation_websocket teleoperation_mock centauro_hmi_ws_examples
 source install/setup.bash
 ```
+
+Rebuild the manipulation interfaces and execution manager with the HMI: old
+manager binaries do not provide the new arm-wide abort/resume endpoints.
+The backend does not launch these manipulation providers automatically.
 
 Choose **one** HMI composition:
 
@@ -57,6 +61,15 @@ ros2 launch teleoperation_mock mock_visualization.launch.py
 It starts `robot_state_publisher` and RViz for the simplified mock arm model;
 disable RViz with `rviz:=false` if only the publisher is needed.
 
-Planning, trajectory execution, pose execution and home-setting mock callbacks
-are placeholders, not functional ROS endpoints; the backend rejects unsupported
-commands. Optional mock pose-storage services explicitly report failure.
+The backend supports arm goals through the production universal interface with
+mandatory plan confirmation and manager-wide ROS trajectory abort/resume.
+Its separate `arm.trajectory_deadman` must run at 10 Hz from before goal
+submission through terminal completion. Supervisor expiry, release or disconnect
+shares the Abort button's manager-wide stop path; explicit resume and a new
+workflow are required afterward. Both deadmen share `command_timeout_sec`
+(0.5 s by default), but do not renew each other. This backend watchdog is not
+safety-rated and cannot cover backend/host failure or loss of ROS communication.
+Planning/trajectory execution mock callbacks remain placeholders; no new mock
+features are implemented. Missing production providers are reported explicitly.
+Home setting remains unsupported. Optional mock pose-storage services explicitly
+report failure.

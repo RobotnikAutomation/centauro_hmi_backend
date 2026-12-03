@@ -16,6 +16,8 @@
   <depend>hmi_tfs_manager</depend>
   <depend>manipulation_msgs</depend>
   <depend>action_msgs</depend>
+  <depend>unique_identifier_msgs</depend>
+  <exec_depend>rosidl_runtime_py</exec_depend>
   <exec_depend>tf2_ros_py</exec_depend>
   <exec_depend>launch</exec_depend>
   <depend>sensor_msgs</depend>
@@ -32,5 +34,7 @@
   <exec_depend>launch_ros</exec_depend>
   <test_depend>python3-pytest</test_depend>
   <test_depend>python3-websockets</test_depend>
+  <test_depend>moveit_msgs</test_depend>
+  <test_depend>trajectory_msgs</test_depend>
   <export><build_type>ament_python</build_type></export>
 </package>

@@ -3,6 +3,8 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import pytest
+
 from teleoperation_websocket.command import handle_command
 
 
@@ -93,3 +95,22 @@ def test_non_string_command_name_is_rejected():
     stats.record.assert_called_once_with(
         'websocket', None, raw, {'name': ['invalid']}, True,
     )
+
+
+@pytest.mark.parametrize('accepted', [True, False])
+def test_trajectory_heartbeat_has_no_success_ack_but_reports_rejection(accepted):
+    client = object()
+    transport = SimpleNamespace(send_to_client=AsyncMock())
+    result = {'accepted': accepted}
+    if not accepted:
+        result['error'] = {'code': 'invalid_trajectory_deadman', 'message': 'invalid heartbeat'}
+    execute = AsyncMock(return_value=SimpleNamespace(
+        result=result, model_chunks=None, events=[]))
+    raw = '{"payload":{"name":"arm.trajectory_deadman","active":true}}'
+    asyncio.run(handle_command(client, raw, 'websocket', execute, transport, Mock(), Mock()))
+    if accepted:
+        transport.send_to_client.assert_not_awaited()
+    else:
+        message = json.loads(transport.send_to_client.await_args.args[1])
+        assert message['type'] == 'error'
+        assert message['payload']['code'] == 'invalid_trajectory_deadman'
