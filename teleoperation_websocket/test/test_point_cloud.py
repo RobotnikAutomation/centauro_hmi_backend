@@ -12,11 +12,11 @@ from rclpy.qos import ReliabilityPolicy
 from sensor_msgs.msg import LaserScan, PointCloud2, PointField
 import websockets
 
-from teleoperation_hmi_backend.node import HmiBackend
-from teleoperation_hmi_backend.point_cloud import (
+from teleoperation_backend.teleoperation_backend import TeleoperationBackend
+from teleoperation_backend.point_cloud import (
     LivePointCloudBridge, point_cloud_payload, scan_to_point_cloud,
 )
-from teleoperation_websocket.frontend import WebSocketFrontend
+from teleoperation_websocket.adapter import WebSocketAdapter
 from teleoperation_websocket.transport import WebSocketTransport
 
 
@@ -107,10 +107,10 @@ def test_live_sources_can_be_disabled():
 
 
 def test_live_sources_reach_websocket_clients(monkeypatch):
-    from teleoperation_hmi_backend import node as backend_module
+    from teleoperation_backend import teleoperation_backend as backend_module
 
-    backend = HmiBackend.__new__(HmiBackend)
-    backend.frontend = WebSocketFrontend(backend, '127.0.0.1', 0)
+    backend = TeleoperationBackend.__new__(TeleoperationBackend)
+    backend.adapter = WebSocketAdapter(backend, '127.0.0.1', 0)
     backend.robot = Mock()
     backend.robot.snapshot.return_value = {}
     backend.lock = threading.Lock()
@@ -125,16 +125,16 @@ def test_live_sources_reach_websocket_clients(monkeypatch):
     node.create_subscription.call_args_list[0].args[2](scan())
     node.create_subscription.call_args_list[1].args[2](cloud())
     backend.get_parameter = lambda _: SimpleNamespace(value=20.0)
-    backend.frontend.transport = WebSocketTransport('127.0.0.1', 0, AsyncMock())
+    backend.adapter.transport = WebSocketTransport('127.0.0.1', 0, AsyncMock())
     monkeypatch.setattr(backend_module.rclpy, 'ok', lambda: True)
 
     async def check():
-        await backend.frontend.transport.start()
+        await backend.adapter.transport.start()
         task = None
         try:
-            port = backend.frontend.transport._server.sockets[0].getsockname()[1]
+            port = backend.adapter.transport._server.sockets[0].getsockname()[1]
             async with websockets.connect(f'ws://127.0.0.1:{port}') as client:
-                task = asyncio.create_task(backend.frontend.publisher_loop())
+                task = asyncio.create_task(backend.adapter.publisher_loop())
                 frames = []
                 while len(frames) < 2:
                     response = json.loads(await asyncio.wait_for(client.recv(), 2.0))
@@ -146,6 +146,6 @@ def test_live_sources_reach_websocket_clients(monkeypatch):
             if task is not None:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-            await backend.frontend.transport.stop()
+            await backend.adapter.transport.stop()
 
     asyncio.run(check())

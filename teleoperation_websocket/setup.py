@@ -11,13 +11,13 @@ setup(
         ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
         ('share/' + package_name + '/config', ['config/websocket.yaml', 'config/camera_webrtc.yaml']),
-        ('share/' + package_name + '/launch', ['launch/websocket.launch.py']),
+        ('share/' + package_name + '/launch', ['launch/teleoperation_websocket.launch.py']),
     ],
-    install_requires=['setuptools', 'websockets>=9.1,<11', 'teleoperation_hmi_backend'],
+    install_requires=['setuptools', 'websockets>=9.1,<11', 'teleoperation_backend'],
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [
-            'hmi_websocket = teleoperation_websocket.node:main',
+            'teleoperation_websocket = teleoperation_websocket.teleoperation_websocket:main',
         ],
     },
 )

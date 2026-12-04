@@ -14,13 +14,13 @@ from launch_ros.actions import Node
 from rclpy.qos import ReliabilityPolicy
 from sensor_msgs.msg import Image
 
-from teleoperation_hmi_backend.camera import FRONT_CAMERA_TOPIC, ImageStreamBridge
-from teleoperation_hmi_backend.node import HmiBackend
-from teleoperation_websocket.frontend import WebSocketFrontend
+from teleoperation_backend.camera import FRONT_CAMERA_TOPIC, ImageStreamBridge
+from teleoperation_backend.teleoperation_backend import TeleoperationBackend
+from teleoperation_websocket.adapter import WebSocketAdapter
 
 
 ROOT = Path(__file__).resolve().parents[2]
-BACKEND_ROOT = ROOT / 'teleoperation_hmi_backend'
+BACKEND_ROOT = ROOT / 'teleoperation_backend'
 WEBSOCKET_ROOT = ROOT / 'teleoperation_websocket'
 
 
@@ -87,10 +87,10 @@ def test_webrtc_source_matches_front_camera_topic():
 
 @pytest.mark.parametrize('frames', [[], [{'format': 'ros_image', 'data': 'AAH/'}]])
 def test_publisher_sends_ros_image_frames(monkeypatch, frames):
-    from teleoperation_hmi_backend import node as backend_module
+    from teleoperation_backend import teleoperation_backend as backend_module
 
-    backend = HmiBackend.__new__(HmiBackend)
-    backend.frontend = WebSocketFrontend(backend, '127.0.0.1', 0)
+    backend = TeleoperationBackend.__new__(TeleoperationBackend)
+    backend.adapter = WebSocketAdapter(backend, '127.0.0.1', 0)
     backend.robot = Mock()
     backend.robot.snapshot.return_value = {}
     backend.lock = threading.Lock()
@@ -102,12 +102,12 @@ def test_publisher_sends_ros_image_frames(monkeypatch, frames):
     backend.tf_frames.snapshot.return_value = {'frames': []}
     backend._last_tf_frames = None
     backend._last_real_robot_status = None
-    backend.frontend.transport = SimpleNamespace(publish=AsyncMock())
+    backend.adapter.transport = SimpleNamespace(publish=AsyncMock())
     backend.get_parameter = lambda _: SimpleNamespace(value=20.0)
     iterations = iter([True, False])
     monkeypatch.setattr(backend_module.rclpy, 'ok', lambda: next(iterations))
-    asyncio.run(backend.frontend.publisher_loop())
-    messages = [json.loads(call.args[0]) for call in backend.frontend.transport.publish.call_args_list]
+    asyncio.run(backend.adapter.publisher_loop())
+    messages = [json.loads(call.args[0]) for call in backend.adapter.transport.publish.call_args_list]
     camera = [m for m in messages if m['type'] == 'tool_camera']
     assert len(camera) == len(frames)
     if camera:
@@ -117,7 +117,7 @@ def test_publisher_sends_ros_image_frames(monkeypatch, frames):
 
 def test_backend_launch_uses_ros_only_node_and_config(monkeypatch):
     spec = importlib.util.spec_from_file_location(
-        'backend_launch', BACKEND_ROOT / 'launch' / 'backend.launch.py'
+        'backend_launch', BACKEND_ROOT / 'launch' / 'teleoperation_backend.launch.py'
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -129,14 +129,15 @@ def test_backend_launch_uses_ros_only_node_and_config(monkeypatch):
     config_path = str(BACKEND_ROOT / 'config/backend.yaml')
     context.launch_configurations['config_file'] = config_path
     module.launch_backend(context)
-    assert node_factory.call_args.kwargs['package'] == 'teleoperation_hmi_backend'
-    assert node_factory.call_args.kwargs['executable'] == 'hmi_backend'
+    assert node_factory.call_args.kwargs['package'] == 'teleoperation_backend'
+    assert node_factory.call_args.kwargs['executable'] == 'teleoperation_backend'
+    assert node_factory.call_args.kwargs['name'] == 'teleoperation_backend'
     assert node_factory.call_args.kwargs['parameters'] == [config_path]
     assert 'robot.type' not in backend_actions.call_args.args[1]
 
 
 def test_launch_starts_tf_action_server_with_configured_name(monkeypatch):
-    from teleoperation_hmi_backend import launch_support as module
+    from teleoperation_backend import launch_support as module
 
     node_factory = Mock(side_effect=Node)
     monkeypatch.setattr(module, 'Node', node_factory)

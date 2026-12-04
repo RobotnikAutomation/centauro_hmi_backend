@@ -5,10 +5,10 @@ transport, independently launched mock providers, and example clients:
 
 | Package | Purpose |
 | --- | --- |
-| [teleoperation_hmi_backend](teleoperation_hmi_backend/README.md) | ROS-facing commands, state, sensors and robot interfaces; no WebSocket dependency. |
+| [teleoperation_backend](teleoperation_backend/README.md) | ROS-facing commands, state, sensors and robot interfaces; no WebSocket dependency. |
 | [teleoperation_websocket](teleoperation_websocket/README.md) | WebSocket server composing the backend, plus WebRTC camera streaming. |
 | [teleoperation_mock](teleoperation_mock/README.md) | Selectively enabled ROS mock interfaces, launched independently. |
-| [centauro_hmi_ws_examples](centauro_hmi_ws_examples/README.md) | Example WebSocket clients. |
+| [teleoperation_examples](teleoperation_examples/README.md) | Example WebSocket clients. |
 
 Build the packages with their declared ROS 2 Jazzy dependencies in a sourced
 colcon workspace. Custom robot, IK, TF, message and WebRTC packages must also
@@ -17,7 +17,7 @@ be available in the workspace or a sourced overlay.
 ```bash
 source /opt/ros/jazzy/setup.bash
 cd "$ROS_WS"
-colcon build --packages-up-to manipulation_handle move_arm_universal_interface teleoperation_websocket teleoperation_mock centauro_hmi_ws_examples
+colcon build --packages-up-to manipulation_handle move_arm_universal_interface teleoperation_websocket teleoperation_mock teleoperation_examples
 source install/setup.bash
 ```
 
@@ -28,15 +28,19 @@ The backend does not launch these manipulation providers automatically.
 Choose **one** HMI composition:
 
 ```bash
-ros2 launch teleoperation_hmi_backend backend.launch.py   # ROS-only
-ros2 launch teleoperation_websocket websocket.launch.py   # ROS + WebSocket
+ros2 launch teleoperation_backend teleoperation_backend.launch.py   # ROS-only
+ros2 launch teleoperation_websocket teleoperation_websocket.launch.py   # ROS + WebSocket
 ```
+
+Both compositions use the ROS node name `teleoperation_backend`. Custom
+node-specific parameter YAML files must use that name as their top-level key.
+Python imports, executables and launch files also use the new names.
 
 Both wait for the configured robot teleoperation node and start the IK and TF
 observation support nodes. Do not start both compositions together. The
 WebSocket server listens on `0.0.0.0:8765` by default (local clients can use
 `ws://127.0.0.1:8765`); see the
-[protocol](teleoperation_hmi_backend/docs/WEBSOCKET_PROTOCOL.md).
+[protocol](teleoperation_backend/docs/WEBSOCKET_PROTOCOL.md).
 The server does not itself provide authentication or TLS; restrict network
 access or provide those protections at deployment.
 

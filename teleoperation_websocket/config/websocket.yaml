@@ -1,4 +1,4 @@
-teleoperation_hmi_backend:
+teleoperation_backend:
   ros__parameters:
     websocket_host: 0.0.0.0
     websocket_port: 8765

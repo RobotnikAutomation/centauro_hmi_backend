@@ -1,5 +1,5 @@
 import base64
-from teleoperation_hmi_backend.json_protocol import encode, message
+from teleoperation_backend.json_protocol import encode, message
 
 
 def test_image_data():

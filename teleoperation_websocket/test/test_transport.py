@@ -7,11 +7,11 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 import websockets
 
-from teleoperation_websocket.frontend import WebSocketFrontend
+from teleoperation_websocket.adapter import WebSocketAdapter
 from teleoperation_websocket.transport import WebSocketTransport
 
 
-def test_frontend_uses_node_parameter_overrides():
+def test_adapter_uses_node_parameter_overrides():
     parameters = {
         'websocket_host': '0.0.0.0',
         'websocket_port': 9000,
@@ -22,37 +22,37 @@ def test_frontend_uses_node_parameter_overrides():
     node = Mock()
     node.get_parameter.side_effect = lambda name: SimpleNamespace(value=parameters[name])
 
-    frontend = WebSocketFrontend.from_node(node)
+    adapter = WebSocketAdapter.from_node(node)
 
-    assert frontend.transport.host == '0.0.0.0'
-    assert frontend.transport.port == 9000
-    assert frontend.transport.ping_timeout_sec == 45.0
+    assert adapter.transport.host == '0.0.0.0'
+    assert adapter.transport.port == 9000
+    assert adapter.transport.ping_timeout_sec == 45.0
     assert [call.args[0] for call in node.declare_parameter.call_args_list] == list(parameters)
 
 
-def test_frontend_publishes_event_envelope_without_changing_it():
-    frontend = WebSocketFrontend(Mock(), '127.0.0.1', 0)
-    frontend.transport.publish = AsyncMock()
+def test_adapter_publishes_event_envelope_without_changing_it():
+    adapter = WebSocketAdapter(Mock(), '127.0.0.1', 0)
+    adapter.transport.publish = AsyncMock()
     event = {'type': 'status', 'timestamp': 1.0, 'request_id': 'req', 'payload': {'ok': True}}
 
-    asyncio.run(frontend.publish_event(event))
+    asyncio.run(adapter.publish_event(event))
 
-    assert json.loads(frontend.transport.publish.call_args.args[0]) == event
+    assert json.loads(adapter.transport.publish.call_args.args[0]) == event
 
 
-def test_frontend_registers_and_removes_event_listener():
+def test_adapter_registers_and_removes_event_listener():
     backend = Mock()
     backend.mock_point_cloud = None
-    frontend = WebSocketFrontend(backend, '127.0.0.1', 0)
-    frontend.transport.start = AsyncMock()
-    frontend.transport.stop = AsyncMock()
+    adapter = WebSocketAdapter(backend, '127.0.0.1', 0)
+    adapter.transport.start = AsyncMock()
+    adapter.transport.stop = AsyncMock()
 
     async def check():
-        await frontend.start()
-        backend.add_event_listener.assert_called_once_with(frontend.forward_event)
-        await frontend.stop()
-        backend.remove_event_listener.assert_called_once_with(frontend.forward_event)
-        frontend.transport.stop.assert_awaited_once()
+        await adapter.start()
+        backend.add_event_listener.assert_called_once_with(adapter.forward_event)
+        await adapter.stop()
+        backend.remove_event_listener.assert_called_once_with(adapter.forward_event)
+        adapter.transport.stop.assert_awaited_once()
 
     asyncio.run(check())
 
