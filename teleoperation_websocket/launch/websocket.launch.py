@@ -29,13 +29,13 @@ def launch_websocket(context):
         parameters=[backend_config, websocket_config],
     )
     webrtc = Node(
-        package='webrtc_video_stream',
+        package='centauro_packages_kairos',
         executable='webrtc_video_stream_node.py',
         name='webrtc_video_stream_node',
         output='screen',
         parameters=[{
             'config_file': camera_config,
-            'host': '0.0.0.0',
+            'host': '127.0.0.1',
             'port': 8081,
             'enable_audio': False,
             'video_codec': 'VP8',

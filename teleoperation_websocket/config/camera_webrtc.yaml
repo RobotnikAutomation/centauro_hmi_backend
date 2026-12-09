@@ -1,5 +1,16 @@
 webrtc_video_stream_node:
   ros__parameters:
+      # Server configuration
+    host: "127.0.0.1"
+    port: 8081
+
+    # STUN/TURN server configured in rb-nexus
+    ice_servers:
+      - urls: "stun:192.168.41.25:3478"
+      - urls: ["turn:192.168.41.25:3478?transport=udp", "turn:192.168.41.25:3478?transport=tcp"]
+        username: video_target
+        credential: "987654321"
+
     sources:
       - name: front_camera
         type: topic
