@@ -14,10 +14,10 @@ import rclpy
 import websockets
 import yaml
 
-from teleoperation_hmi_backend.node import HmiBackend
-from teleoperation_hmi_backend.pose_saving import PoseSavingBridge
-from teleoperation_hmi_backend.stats import InboundStats
-from teleoperation_websocket.frontend import WebSocketFrontend
+from teleoperation_backend.teleoperation_backend import TeleoperationBackend
+from teleoperation_backend.pose_saving import PoseSavingBridge
+from teleoperation_backend.stats import InboundStats
+from teleoperation_websocket.adapter import WebSocketAdapter
 from teleoperation_websocket.transport import WebSocketTransport
 
 
@@ -45,14 +45,14 @@ class FakeModelProvider:
 
 
 def make_backend():
-    backend = HmiBackend.__new__(HmiBackend)
-    backend.frontend = WebSocketFrontend(backend, '127.0.0.1', 0)
+    backend = TeleoperationBackend.__new__(TeleoperationBackend)
+    backend.adapter = WebSocketAdapter(backend, '127.0.0.1', 0)
     backend.lock = threading.Lock()
     backend.robot = Mock()
     backend.robot.command.return_value = {'accepted': True}
     backend.robot.take_events.return_value = []
     backend.robot.snapshot.return_value = {}
-    backend.frontend.transport = FakeTransport()
+    backend.adapter.transport = FakeTransport()
     backend.robot_model = FakeModelProvider()
     backend.robot_description = None
     backend.robot_description_topic = '/robot/robot_description'
@@ -75,12 +75,12 @@ def make_backend():
 
 
 def send(backend, websocket, data):
-    asyncio.run(backend.frontend.command(websocket, json.dumps(data)))
+    asyncio.run(backend.adapter.command(websocket, json.dumps(data)))
 
 
 def test_backend_reads_resource_locations_from_ros_parameters(tmp_path, monkeypatch):
-    from teleoperation_hmi_backend import node as backend_module
-    from teleoperation_hmi_backend import pad_config
+    from teleoperation_backend import teleoperation_backend as backend_module
+    from teleoperation_backend import pad_config
 
     pad_path = tmp_path / 'custom' / 'controller' / 'gamepad.yaml'
     pad_path.parent.mkdir(parents=True)
@@ -88,7 +88,7 @@ def test_backend_reads_resource_locations_from_ros_parameters(tmp_path, monkeypa
         'Movement': {'max_linear_speed': 0.7, 'max_angular_speed': 1.2},
     }}}}))
     config = tmp_path / 'backend.yaml'
-    config.write_text(yaml.safe_dump({'teleoperation_hmi_backend': {'ros__parameters': {
+    config.write_text(yaml.safe_dump({'teleoperation_backend': {'ros__parameters': {
         'robot.pad_model': 'gamepad',
         'robot.pad_config_package': 'custom_bringup',
         'robot.pad_config_directory': 'custom/controller',
@@ -112,7 +112,7 @@ def test_backend_reads_resource_locations_from_ros_parameters(tmp_path, monkeypa
     rclpy.init(args=['--ros-args', '--params-file', str(config)])
     backend = None
     try:
-        backend = HmiBackend()
+        backend = TeleoperationBackend()
         pad_lookup.assert_called_once_with('custom_bringup')
         model_lookup.assert_called_once_with('custom_model')
         assert robot_factory.call_args.kwargs['base_max_linear_speed'] == 0.7
@@ -127,7 +127,7 @@ def test_backend_reads_resource_locations_from_ros_parameters(tmp_path, monkeypa
 
 def test_decoded_command_dispatch_returns_events_without_transport():
     backend = make_backend()
-    backend.frontend.transport = None
+    backend.adapter.transport = None
     event = ('operation_status', {'operation_id': 'old', 'status': 'cancelled'})
     backend.robot.take_events.return_value = [event]
 
@@ -205,7 +205,7 @@ def test_disconnect_owner_cancels_owned_observations():
 
 
 def test_event_is_forwarded_to_ros_and_registered_listeners():
-    backend = HmiBackend.__new__(HmiBackend)
+    backend = TeleoperationBackend.__new__(TeleoperationBackend)
     backend.event_pub = Mock()
     backend._event_listeners = []
     backend._event_listeners_lock = threading.Lock()
@@ -224,9 +224,9 @@ def test_event_is_forwarded_to_ros_and_registered_listeners():
     listener.assert_called_once()
 
 
-def test_ros_command_dispatches_without_a_frontend():
+def test_ros_command_dispatches_without_a_adapter():
     backend = make_backend()
-    del backend.frontend
+    del backend.adapter
     backend.get_logger = lambda: Mock()
 
     asyncio.run(backend._handle_ros_command(
@@ -253,7 +253,7 @@ def test_ros_command_logs_invalid_input():
 
 def test_initial_messages_do_not_require_transport():
     backend = make_backend()
-    backend.frontend.transport = None
+    backend.adapter.transport = None
     backend.robot_description = '<robot/>'
     backend.real_status = Mock()
     backend.real_status.snapshot.return_value = ({'battery_percentage': 50.0}, [])
@@ -267,7 +267,7 @@ def test_initial_messages_do_not_require_transport():
 
 def test_telemetry_batches_report_changes_and_consume_new_sensor_frames():
     backend = make_backend()
-    backend.frontend.transport = None
+    backend.adapter.transport = None
     backend.real_status = Mock()
     backend.real_status.snapshot.side_effect = [
         ({'battery_percentage': 50.0}, [{'stream_id': 'camera'}]),
@@ -452,12 +452,12 @@ def test_pose_listing_rejects_concurrent_lists_but_allows_saving():
 
 def test_pose_listing_timeout_ignores_late_completion_and_allows_retry(monkeypatch):
     bridge, client, future, events = make_pose_listing_bridge()
-    monkeypatch.setattr('teleoperation_hmi_backend.pose_saving.time.monotonic', lambda: 10.0)
+    monkeypatch.setattr('teleoperation_backend.pose_saving.time.monotonic', lambda: 10.0)
     bridge.list_poses('poses-1')
     bridge._expire()
     assert events == []
     future.set_running_or_notify_cancel()
-    monkeypatch.setattr('teleoperation_hmi_backend.pose_saving.time.monotonic', lambda: 41.0)
+    monkeypatch.setattr('teleoperation_backend.pose_saving.time.monotonic', lambda: 41.0)
     bridge._expire()
     client.remove_pending_request.assert_called_once_with(future)
     assert events[0][1]['error']['code'] == 'pose_listing_timeout'
@@ -554,12 +554,12 @@ def test_pose_database_operations_timeout_and_ignore_late_response(
     method, event_name, error_code, monkeypatch,
 ):
     bridge, node, future, events = make_pose_saving_bridge()
-    monkeypatch.setattr('teleoperation_hmi_backend.pose_saving.time.monotonic', lambda: 10.0)
+    monkeypatch.setattr('teleoperation_backend.pose_saving.time.monotonic', lambda: 10.0)
     result = getattr(bridge, method)({'pose_name': 'home'}, 'pose-db-1')
     assert result['accepted']
     future.set_running_or_notify_cancel()
 
-    monkeypatch.setattr('teleoperation_hmi_backend.pose_saving.time.monotonic', lambda: 41.0)
+    monkeypatch.setattr('teleoperation_backend.pose_saving.time.monotonic', lambda: 41.0)
     bridge._expire()
 
     assert node.create_client.return_value.remove_pending_request.called
@@ -635,11 +635,11 @@ def test_pose_saving_reports_dispatch_exception():
 
 def test_pose_saving_timeout_ignores_late_completion(monkeypatch):
     bridge, node, future, events = make_pose_saving_bridge()
-    monkeypatch.setattr('teleoperation_hmi_backend.pose_saving.time.monotonic', lambda: 10.0)
+    monkeypatch.setattr('teleoperation_backend.pose_saving.time.monotonic', lambda: 10.0)
     bridge.command({'pose_name': 'home'}, 'pose-1')
     bridge._expire()
     assert events == []
-    monkeypatch.setattr('teleoperation_hmi_backend.pose_saving.time.monotonic', lambda: 41.0)
+    monkeypatch.setattr('teleoperation_backend.pose_saving.time.monotonic', lambda: 41.0)
     future.set_running_or_notify_cancel()
     bridge._expire()
     node.create_client.return_value.remove_pending_request.assert_called_once_with(future)
@@ -725,10 +725,10 @@ def test_reference_frame_command_routes_to_real_robot_adapter():
 def test_disconnect_cancels_clients_tf_observations():
     backend = make_backend()
     websocket = FakeWebSocket()
-    backend.frontend.transport.clients = set()
+    backend.adapter.transport.clients = set()
     backend.get_logger = lambda: Mock()
 
-    asyncio.run(backend.frontend.disconnected(websocket))
+    asyncio.run(backend.adapter.disconnected(websocket))
 
     backend.tf_observation.cancel_owner.assert_called_once_with(websocket)
 
@@ -737,7 +737,7 @@ def test_invalid_json_returns_invalid_command_error():
     backend = make_backend()
     websocket = FakeWebSocket()
 
-    asyncio.run(backend.frontend.command(websocket, '{'))
+    asyncio.run(backend.adapter.command(websocket, '{'))
 
     response = json.loads(websocket.messages[0])
     assert response['type'] == 'error'
@@ -747,7 +747,7 @@ def test_invalid_json_returns_invalid_command_error():
 def test_new_websocket_client_receives_current_real_robot_status():
     backend = make_backend()
     websocket = FakeWebSocket()
-    backend.frontend.transport.clients = {websocket}
+    backend.adapter.transport.clients = {websocket}
     backend.get_logger = lambda: type('Logger', (), {'info': lambda self, _: None})()
     backend.real_status = type(
         'StatusBridge',
@@ -758,7 +758,7 @@ def test_new_websocket_client_receives_current_real_robot_status():
         },
     )()
 
-    asyncio.run(backend.frontend.connected(websocket))
+    asyncio.run(backend.adapter.connected(websocket))
 
     response = json.loads(websocket.messages[0])
     assert response['type'] == 'robot_status'
@@ -768,11 +768,11 @@ def test_new_websocket_client_receives_current_real_robot_status():
 def test_new_websocket_client_receives_robot_description():
     backend = make_backend()
     websocket = FakeWebSocket()
-    backend.frontend.transport.clients = {websocket}
+    backend.adapter.transport.clients = {websocket}
     backend.get_logger = lambda: Mock()
     backend.robot_description = '<robot name="rbkairos_plus"/>'
 
-    asyncio.run(backend.frontend.connected(websocket))
+    asyncio.run(backend.adapter.connected(websocket))
 
     response = json.loads(websocket.messages[0])
     assert response['type'] == 'robot_description'
@@ -802,7 +802,7 @@ def test_periodic_command_does_not_return_ack():
 
 def test_every_websocket_connection_receives_current_tf_frames():
     backend = make_backend()
-    backend.frontend.transport.clients = set()
+    backend.adapter.transport.clients = set()
     backend.get_logger = lambda: Mock()
     frames = {'frames': ['base_link', 'tool0', 'world']}
     backend.tf_frames.snapshot.return_value = frames
@@ -810,17 +810,17 @@ def test_every_websocket_connection_receives_current_tf_frames():
 
     for _ in range(2):
         websocket = FakeWebSocket()
-        asyncio.run(backend.frontend.connected(websocket))
+        asyncio.run(backend.adapter.connected(websocket))
         response = json.loads(websocket.messages[-1])
         assert response['type'] == 'tf_frames'
         assert response['payload'] == frames
 
 
 def test_publisher_sends_tf_frames_only_when_list_changes(monkeypatch):
-    from teleoperation_hmi_backend import node as node_module
+    from teleoperation_backend import teleoperation_backend as node_module
 
     backend = make_backend()
-    backend.frontend.transport.publish = AsyncMock()
+    backend.adapter.transport.publish = AsyncMock()
     backend.get_parameter = lambda _: SimpleNamespace(value=20.0)
     initial = {'frames': []}
     discovered = {'frames': ['base_link', 'world']}
@@ -829,11 +829,11 @@ def test_publisher_sends_tf_frames_only_when_list_changes(monkeypatch):
     monkeypatch.setattr(node_module.rclpy, 'ok', Mock(side_effect=[True] * 4 + [False]))
     monkeypatch.setattr(node_module.asyncio, 'sleep', AsyncMock())
 
-    asyncio.run(backend.frontend.publisher_loop())
+    asyncio.run(backend.adapter.publisher_loop())
 
     messages = [
         json.loads(call.args[0])
-        for call in backend.frontend.transport.publish.call_args_list
+        for call in backend.adapter.transport.publish.call_args_list
     ]
     assert [
         msg['payload'] for msg in messages if msg['type'] == 'tf_frames'
@@ -842,14 +842,14 @@ def test_publisher_sends_tf_frames_only_when_list_changes(monkeypatch):
 
 
 def test_tf_frames_reach_websocket_clients_and_reconnects(monkeypatch):
-    from teleoperation_hmi_backend import node as node_module
+    from teleoperation_backend import teleoperation_backend as node_module
 
     backend = make_backend()
     backend.get_logger = lambda: Mock()
     backend.get_parameter = lambda _: SimpleNamespace(value=20.0)
     monkeypatch.setattr(node_module.rclpy, 'ok', lambda: True)
-    backend.frontend.transport = WebSocketTransport(
-        '127.0.0.1', 0, backend.frontend.command, backend.frontend.connected,
+    backend.adapter.transport = WebSocketTransport(
+        '127.0.0.1', 0, backend.adapter.command, backend.adapter.connected,
     )
 
     async def receive_frames(client):
@@ -859,9 +859,9 @@ def test_tf_frames_reach_websocket_clients_and_reconnects(monkeypatch):
                 return msg['payload']
 
     async def run():
-        await backend.frontend.transport.start()
-        publisher = asyncio.create_task(backend.frontend.publisher_loop())
-        port = backend.frontend.transport._server.sockets[0].getsockname()[1]
+        await backend.adapter.transport.start()
+        publisher = asyncio.create_task(backend.adapter.publisher_loop())
+        port = backend.adapter.transport._server.sockets[0].getsockname()[1]
         url = f'ws://127.0.0.1:{port}'
         try:
             async with websockets.connect(url) as first, websockets.connect(url) as second:
@@ -877,7 +877,7 @@ def test_tf_frames_reach_websocket_clients_and_reconnects(monkeypatch):
         finally:
             publisher.cancel()
             await asyncio.gather(publisher, return_exceptions=True)
-            await backend.frontend.transport.stop()
+            await backend.adapter.transport.stop()
 
     asyncio.run(run())
 
@@ -998,9 +998,9 @@ def test_model_errors_are_reported_in_ack():
 
 
 def test_shutdown_stops_loop_and_destroys_node(monkeypatch):
-    from teleoperation_hmi_backend import node as node_module
+    from teleoperation_backend import teleoperation_backend as node_module
 
-    backend = HmiBackend.__new__(HmiBackend)
+    backend = TeleoperationBackend.__new__(TeleoperationBackend)
     backend._shutting_down = False
     backend.loop = Mock()
     backend.loop.is_closed.return_value = False

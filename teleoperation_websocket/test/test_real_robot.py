@@ -7,13 +7,13 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from teleoperation_hmi_backend.robots.real_robot import (
+from teleoperation_backend.robots.real_robot import (
     ROBOT_JOINT_NAMES,
     RobotnikTeleoperationRobot,
 )
-from teleoperation_hmi_backend import pad_config
-from teleoperation_hmi_backend.pad_config import load_pad_speed_limits
-from teleoperation_websocket.frontend import WebSocketFrontend
+from teleoperation_backend import pad_config
+from teleoperation_backend.pad_config import load_pad_speed_limits
+from teleoperation_websocket.adapter import WebSocketAdapter
 from std_msgs.msg import Int32
 
 
@@ -382,7 +382,7 @@ def test_base_joystick_watchdog_publishes_zero(monkeypatch):
     robot.command('base.joystick', {
         'twist': {'linear': [1.0, 0.0, 0.0], 'angular': [0.0, 0.0, 0.0]},
     })
-    monkeypatch.setattr('teleoperation_hmi_backend.robots.real_robot.time.monotonic', lambda: robot._last_base_command + 1.0)
+    monkeypatch.setattr('teleoperation_backend.robots.real_robot.time.monotonic', lambda: robot._last_base_command + 1.0)
 
     robot.publish_base_velocity()
 
@@ -417,7 +417,7 @@ def test_joint_state_feedback_is_reordered_to_hmi_order():
 
 
 def test_real_websocket_telemetry_uses_robot_joint_names(monkeypatch):
-    from teleoperation_hmi_backend import node as node_module
+    from teleoperation_backend import teleoperation_backend as node_module
 
     robot, node = make_robot()
     sample = SimpleNamespace(
@@ -426,11 +426,11 @@ def test_real_websocket_telemetry_uses_robot_joint_names(monkeypatch):
         velocity=[10.0, 20.0, 30.0, 40.0, 50.0, 60.0],
     )
     node.subscriptions['/robot/joint_states'](sample)
-    backend = node_module.HmiBackend.__new__(node_module.HmiBackend)
-    backend.frontend = WebSocketFrontend(backend, '127.0.0.1', 0)
+    backend = node_module.TeleoperationBackend.__new__(node_module.TeleoperationBackend)
+    backend.adapter = WebSocketAdapter(backend, '127.0.0.1', 0)
     backend.robot = robot
     backend.lock = threading.Lock()
-    backend.frontend.transport = Mock(publish=AsyncMock())
+    backend.adapter.transport = Mock(publish=AsyncMock())
     backend.get_parameter = lambda _: SimpleNamespace(value=20.0)
     backend.tf_frames = Mock()
     backend.tf_frames.snapshot.return_value = {'frames': []}
@@ -443,9 +443,9 @@ def test_real_websocket_telemetry_uses_robot_joint_names(monkeypatch):
     monkeypatch.setattr(node_module.rclpy, 'ok', Mock(side_effect=[True, False]))
     monkeypatch.setattr(node_module.asyncio, 'sleep', AsyncMock())
 
-    asyncio.run(backend.frontend.publisher_loop())
+    asyncio.run(backend.adapter.publisher_loop())
 
-    message = json.loads(backend.frontend.transport.publish.call_args.args[0])
+    message = json.loads(backend.adapter.transport.publish.call_args.args[0])
     assert message['type'] == 'telemetry'
     assert message['payload']['joint_names'] == [
         'robot_arm_shoulder_pan_joint',
@@ -476,7 +476,7 @@ def test_deadman_timeout_publishes_release_and_zero_motion(monkeypatch):
     robot._motion_active = True
     robot.last_deadman = 0.0
     robot.last_motion_command = 0.0
-    monkeypatch.setattr('teleoperation_hmi_backend.robots.real_robot.time.monotonic', lambda: 1.0)
+    monkeypatch.setattr('teleoperation_backend.robots.real_robot.time.monotonic', lambda: 1.0)
 
     robot.tick(0.05)
 

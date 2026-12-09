@@ -6,7 +6,7 @@
   <maintainer email="dev@centauro.local">CENTAURO</maintainer>
   <license>Apache-2.0</license>
   <buildtool_depend>ament_python</buildtool_depend>
-  <depend>teleoperation_hmi_backend</depend>
+  <depend>teleoperation_backend</depend>
   <depend>rclpy</depend>
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>launch</exec_depend>

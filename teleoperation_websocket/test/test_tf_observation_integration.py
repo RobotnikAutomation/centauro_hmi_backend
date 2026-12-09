@@ -10,11 +10,11 @@ import uuid
 
 from action_msgs.msg import GoalStatus
 from ament_index_python.packages import get_package_prefix
-from teleoperation_hmi_backend.node import HmiBackend
-from teleoperation_hmi_backend.stats import InboundStats
-from teleoperation_hmi_backend.tf_observation import TfObservationBridge
+from teleoperation_backend.teleoperation_backend import TeleoperationBackend
+from teleoperation_backend.stats import InboundStats
+from teleoperation_backend.tf_observation import TfObservationBridge
 from teleoperation_websocket.transport import WebSocketTransport
-from teleoperation_websocket.frontend import WebSocketFrontend
+from teleoperation_websocket.adapter import WebSocketAdapter
 from geometry_msgs.msg import TransformStamped
 from hmi_tfs_manager.action import ObserveTransform
 import pytest
@@ -183,21 +183,21 @@ def test_websocket_one_shot_streaming_concurrent_timeout_cancel_and_disconnect(t
     node, _, action_name = tf_server
 
     async def run():
-        backend = HmiBackend.__new__(HmiBackend)
-        backend.frontend = WebSocketFrontend(backend, '127.0.0.1', 0)
+        backend = TeleoperationBackend.__new__(TeleoperationBackend)
+        backend.adapter = WebSocketAdapter(backend, '127.0.0.1', 0)
         backend.inbound_stats = InboundStats()
         backend.loop = asyncio.get_running_loop()
         backend._event_listeners = []
         backend._event_listeners_lock = threading.Lock()
-        backend.frontend._loop = backend.loop
-        backend.add_event_listener(backend.frontend.forward_event)
+        backend.adapter._loop = backend.loop
+        backend.add_event_listener(backend.adapter.forward_event)
         backend.event_pub = node.create_publisher(String, 'hmi_events', 10)
         backend.get_logger = node.get_logger
         backend.tf_observation = TfObservationBridge(node, backend.publish_event, action_name)
-        backend.frontend.transport = WebSocketTransport(
-            '127.0.0.1', 0, backend.frontend.command, on_disconnect=backend.frontend.disconnected)
-        await backend.frontend.transport.start()
-        port = backend.frontend.transport._server.sockets[0].getsockname()[1]
+        backend.adapter.transport = WebSocketTransport(
+            '127.0.0.1', 0, backend.adapter.command, on_disconnect=backend.adapter.disconnected)
+        await backend.adapter.transport.start()
+        port = backend.adapter.transport._server.sockets[0].getsockname()[1]
         url = f'ws://127.0.0.1:{port}'
 
         async def send(client, request_id, **payload):
@@ -271,7 +271,7 @@ def test_websocket_one_shot_streaming_concurrent_timeout_cancel_and_disconnect(t
                 assert disconnected['status'] == 'canceled'
                 assert not backend.tf_observation._observations
         finally:
-            backend.remove_event_listener(backend.frontend.forward_event)
-            await backend.frontend.transport.stop()
+            backend.remove_event_listener(backend.adapter.forward_event)
+            await backend.adapter.transport.stop()
 
     asyncio.run(run())

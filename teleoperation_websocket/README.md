@@ -2,13 +2,13 @@
 
 ROS 2 Python package containing the HMI WebSocket server and message encoding.
 It manages client connections and delivers messages through callbacks. The
-`hmi_websocket` entry point composes the ROS backend with the frontend; the
-backend can also run without it. The frontend owns WebSocket parsing, response
+`teleoperation_websocket` entry point composes the ROS backend with the adapter; the
+backend can also run without it. The adapter owns WebSocket parsing, response
 handling and connection lifecycle. Its host, port and ping timeout are set in
 `config/websocket.yaml`.
 
 ```bash
-ros2 launch teleoperation_websocket websocket.launch.py
+ros2 launch teleoperation_websocket teleoperation_websocket.launch.py
 ```
 
 This starts the ROS backend, IK and TF support nodes, and a WebRTC video
@@ -48,7 +48,7 @@ this transport only forwards commands and connection lifecycle notifications.
 It is not a safety-rated watchdog: backend/host failure or ROS loss can prevent
 stop delivery. The manager-wide abort and
 explicit operator resume commands are described in the
-[protocol](../teleoperation_hmi_backend/docs/WEBSOCKET_PROTOCOL.md).
+[protocol](../teleoperation_backend/docs/WEBSOCKET_PROTOCOL.md).
 
 The transport requires `python3-websockets`. Its tests are run with
 `colcon test --packages-select teleoperation_websocket` in a sourced workspace.

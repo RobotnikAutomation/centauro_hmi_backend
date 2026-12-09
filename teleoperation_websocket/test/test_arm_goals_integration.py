@@ -21,10 +21,10 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from trajectory_msgs.msg import JointTrajectoryPoint
 import websockets
 
-from teleoperation_hmi_backend.arm_goals import ArmGoalsBridge
-from teleoperation_hmi_backend.node import CommandOutcome
-from teleoperation_hmi_backend.stats import InboundStats
-from teleoperation_websocket.frontend import WebSocketFrontend
+from teleoperation_backend.arm_goals import ArmGoalsBridge
+from teleoperation_backend.teleoperation_backend import CommandOutcome
+from teleoperation_backend.stats import InboundStats
+from teleoperation_websocket.adapter import WebSocketAdapter
 
 
 class UniversalProvider:
@@ -218,9 +218,9 @@ def test_websocket_supervision_handover_and_terminal_outcome(outcome):
         assert backend.bridge._action.wait_for_server(timeout_sec=3.0)
         assert backend.bridge._approve.wait_for_service(timeout_sec=3.0)
         assert backend.bridge._abort.wait_for_server(timeout_sec=3.0)
-        frontend = WebSocketFrontend(backend, '127.0.0.1', 0)
-        await frontend.start()
-        port = frontend.transport._server.sockets[0].getsockname()[1]
+        adapter = WebSocketAdapter(backend, '127.0.0.1', 0)
+        await adapter.start()
+        port = adapter.transport._server.sockets[0].getsockname()[1]
         url = f'ws://127.0.0.1:{port}'
 
         async def heartbeat(socket):
@@ -300,7 +300,7 @@ def test_websocket_supervision_handover_and_terminal_outcome(outcome):
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            await frontend.stop()
+            await adapter.stop()
 
     try:
         asyncio.run(run())
