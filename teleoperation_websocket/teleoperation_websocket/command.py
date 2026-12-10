@@ -18,7 +18,7 @@ async def handle_command(
     client, raw, source, execute, transport, stats, publish_event, *,
     query_results: dict[str, dict] | None = None,
 ):
-    """Translate a JSON command into a backend call and send its responses."""
+    """Answer adapter queries or dispatch backend commands using the same envelope."""
     name = None
     payload = None
     outcome = None

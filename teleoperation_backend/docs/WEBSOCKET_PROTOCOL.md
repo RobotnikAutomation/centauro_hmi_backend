@@ -35,6 +35,49 @@ the result of a query, and `error` may include the reason for rejection:
 If the JSON is not an object, `payload` is not an object, or `payload.name` is missing,
 the backend returns `type: "error"` with `payload.code: "invalid_command"`.
 
+## Joint limit threshold settings
+
+The WebSocket adapter sends the following read-only settings to every newly
+connected client (the normal timestamp and request ID envelope fields apply):
+
+```json
+{
+  "type": "joint_limit_thresholds",
+  "timestamp": 1730000000.0,
+  "request_id": null,
+  "payload": {
+    "slowdown": {"threshold_deg": 10.0, "speed_percentage": 0.2},
+    "stop": {"threshold_deg": 3.0}
+  }
+}
+```
+
+Both `threshold_deg` values are angular distances remaining to a joint limit,
+in **degrees**, not radians. The slowdown `speed_percentage` is a float fraction:
+`0.2` means **20%**. These are configuration values for HMI consumers, not
+per-joint measurements or motion enforcement. The backend does not slow down or
+stop the robot based on these settings.
+
+Two non-periodic query commands are handled locally by the WebSocket adapter,
+without invoking a robot command:
+
+```json
+{"type":"command","request_id":"limits-1","payload":{"name":"joint_limits.slowdown.get"}}
+{"type":"ack","request_id":"limits-1","timestamp":1730000000.1,"payload":{"name":"joint_limits.slowdown.get","accepted":true,"result":{"threshold_deg":10.0,"speed_percentage":0.2}}}
+{"type":"command","request_id":"limits-2","payload":{"name":"joint_limits.stop.get"}}
+{"type":"ack","request_id":"limits-2","timestamp":1730000000.2,"payload":{"name":"joint_limits.stop.get","accepted":true,"result":{"threshold_deg":3.0}}}
+```
+
+Values come from startup ROS 2 parameters in
+[`teleoperation_websocket/config/websocket.yaml`](../../teleoperation_websocket/config/websocket.yaml):
+`joint_limits.slowdown_threshold_deg` (default `10.0`),
+`joint_limits.slowdown_speed_percentage` (default `0.2`), and
+`joint_limits.stop_threshold_deg` (default `3.0`). They are not writable over
+WebSocket and require a node restart after configuration changes.
+Both thresholds must be finite with `0 <= stop < slowdown`; the speed fraction
+must be finite and in `(0, 1]`. Invalid settings prevent WebSocket startup.
+The ROS-only backend composition does not expose these adapter commands.
+
 ## Point cloud stream
 
 The live `robot.scans_topic` (`LaserScan`) and

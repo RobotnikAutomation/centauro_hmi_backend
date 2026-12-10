@@ -1,6 +1,7 @@
 import asyncio
 import errno
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -33,6 +34,27 @@ def test_adapter_uses_node_parameter_overrides():
         'stop': {'threshold_deg': 4.0},
     }
     assert [call.args[0] for call in node.declare_parameter.call_args_list] == list(parameters)
+
+
+def test_joint_limit_settings_load_from_bundled_ros_yaml():
+    from rclpy.context import Context
+    from rclpy.node import Node
+
+    config = Path(__file__).resolve().parents[1] / 'config' / 'websocket.yaml'
+    with Context() as context:
+        node = Node(
+            'teleoperation_backend', context=context,
+            cli_args=['--ros-args', '--params-file', str(config)],
+            enable_rosout=False, start_parameter_services=False,
+        )
+        try:
+            adapter = WebSocketAdapter.from_node(node)
+            assert adapter.joint_limit_thresholds == {
+                'slowdown': {'threshold_deg': 10.0, 'speed_percentage': 0.2},
+                'stop': {'threshold_deg': 3.0},
+            }
+        finally:
+            node.destroy_node()
 
 
 @pytest.mark.parametrize('overrides, expected', [

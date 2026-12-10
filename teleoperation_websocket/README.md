@@ -26,7 +26,61 @@ with a 1800-second ping timeout. It has no built-in authentication or TLS.
 Restrict access or add deployment-level security. The mock is never launched
 by this package.
 
-Decoded commands are handled by the backend's `execute_command` method. It
+## Joint limit thresholds
+
+The adapter exposes read-only HMI settings loaded at startup from ROS 2
+parameters in `config/websocket.yaml`:
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `joint_limits.slowdown_threshold_deg` | `10.0` | Remaining angular distance to a joint limit at which the HMI should indicate slower movement, in **degrees**. |
+| `joint_limits.slowdown_speed_percentage` | `0.2` | Slow movement speed fraction: `0.2` means **20%**, not `20`. |
+| `joint_limits.stop_threshold_deg` | `3.0` | Remaining angular distance to a joint limit at which the HMI should indicate stopping, in **degrees**. |
+
+Both angular thresholds are in degrees, not radians. They must be finite and
+satisfy `0 <= stop < slowdown`; the speed fraction must be finite and in
+`(0, 1]`. Invalid settings prevent WebSocket startup. To use different settings,
+copy the YAML, edit its values under `teleoperation_backend.ros__parameters`,
+and launch with `websocket_config:=/absolute/path/to/websocket.yaml`. Restart
+the node after configuration changes; these settings are a startup snapshot,
+not dynamically updated parameters.
+
+Each connection receives a `joint_limit_thresholds` message containing both
+thresholds and the slowdown speed fraction. Query them individually using
+`joint_limits.slowdown.get` or `joint_limits.stop.get`; the normal `ack` contains
+the setting in `payload.result`. See the
+[protocol and JSON examples](../teleoperation_backend/docs/WEBSOCKET_PROTOCOL.md#joint-limit-threshold-settings).
+These settings are informational only: they do not enforce slowdown or stopping,
+change robot controllers, or provide a safety mechanism. They are WebSocket
+interfaces, not ROS topics or services.
+
+For example, query both settings from a terminal:
+
+```bash
+python3 - <<'PY'
+import asyncio
+import json
+import websockets
+
+async def main():
+    async with websockets.connect("ws://127.0.0.1:8765", max_size=None) as ws:
+        for request_id, name in enumerate(
+            ("joint_limits.slowdown.get", "joint_limits.stop.get")
+        ):
+            await ws.send(json.dumps({
+                "request_id": request_id, "payload": {"name": name},
+            }))
+            while True:
+                reply = json.loads(await ws.recv())
+                if reply.get("type") == "ack" and reply.get("request_id") == request_id:
+                    print(json.dumps(reply))
+                    break
+
+asyncio.run(main())
+PY
+```
+
+Other decoded commands are handled by the backend's `execute_command` method. It
 returns the command result, any immediate events, and optional model chunks;
 the adapter sends the response before publishing those events. An opaque owner
 identifies client-scoped TF observations and trajectory supervision, and is passed to `disconnect_owner`

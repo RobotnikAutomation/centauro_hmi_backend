@@ -811,8 +811,10 @@ def test_every_websocket_connection_receives_current_tf_frames():
     for _ in range(2):
         websocket = FakeWebSocket()
         asyncio.run(backend.adapter.connected(websocket))
-        response = json.loads(websocket.messages[-1])
-        assert response['type'] == 'tf_frames'
+        response, = [
+            message for raw in websocket.messages
+            if (message := json.loads(raw))['type'] == 'tf_frames'
+        ]
         assert response['payload'] == frames
 
 
