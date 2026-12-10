@@ -35,6 +35,55 @@ the result of a query, and `error` may include the reason for rejection:
 If the JSON is not an object, `payload` is not an object, or `payload.name` is missing,
 the backend returns `type: "error"` with `payload.code: "invalid_command"`.
 
+## Arm provider availability
+
+The backend and WebSocket endpoint start without waiting for arm providers.
+Missing dependencies do not remove commands or prevent unrelated endpoints
+from working. Every connection receives the current `teleoperation_status` and
+`arm_availability`; changes are broadcast using the same message types.
+
+Example payloads while both providers are unavailable:
+
+```json
+{"type":"teleoperation_status","payload":{"available":false,"error":{"code":"teleoperation_unavailable","message":"Arm teleoperation is unavailable: required ROS services are unavailable"},"enabled":false,"active":false,"deadman":false,"freedrive":false,"mode":"unknown","speed_percentage":null,"safety":"unknown","reason":"teleoperation_unavailable"}}
+{"type":"arm_availability","payload":{"available":false,"planning_available":false,"execution_available":false,"error":{"code":"arm_action_unavailable","message":"Universal arm action server is unavailable: /robot/arm/move_arm_universal_interface/move_to_universal_goal"}}}
+```
+
+The normal `timestamp` and `request_id` envelope fields are omitted above.
+Error messages identify the configured ROS interface. On recovery, `available`
+becomes `true` and `error` becomes `null`. `telemetry.payload.teleoperation`
+also contains Servo `available` and `error`; unavailable Servo mode/speed are
+`unknown`/`null`, not cached values. Real joint feedback comes from its own ROS
+topic and remains available independently.
+
+| Commands | Required provider | Unavailable error |
+| --- | --- | --- |
+| `teleoperation.enable`, `teleoperation.set_mode`, `teleoperation.set_speed`, `teleoperation.set_reference_frame`, `teleoperation.deadman`, `teleoperation.freedrive`, `arm.joint_jog`, `arm.cartesian_jog`, `arm.cartesian_target`, `arm.cartesian_target.reset` | Configured Servo parameter services, enable/disable services and valid startup parameters | `teleoperation_unavailable` |
+| Approved arm goal commands (including `poses.execute`), `arm.get_planned_trajectory`, `arm.confirm_plan`, `arm.execute_trajectory`, `arm.execute_pending_trajectory` | Configured universal arm action | `arm_action_unavailable` |
+| Confirmation/execution of a generated plan | Additionally, configured approval service | `arm_approval_unavailable` |
+
+Non-periodic commands return a rejected ack; periodic commands return an
+`error` message. For example:
+
+```json
+{"type":"command","request_id":"enable-1","payload":{"name":"teleoperation.enable"}}
+{"type":"ack","request_id":"enable-1","timestamp":1730000000.1,"payload":{"name":"teleoperation.enable","accepted":false,"error":{"code":"teleoperation_unavailable","message":"Arm teleoperation is unavailable: required ROS services are unavailable"}}}
+{"type":"error","request_id":"jog-1","timestamp":1730000000.2,"payload":{"code":"teleoperation_unavailable","message":"Arm teleoperation is unavailable: required ROS services are unavailable"}}
+```
+
+No motion request is queued until a provider recovers. Servo recovery reloads
+parameters without restarting the backend, but requires fresh enable/deadman
+commands. Universal action loss during an active workflow requests the existing
+manager-wide abort/cancel path and keeps new motion blocked until explicit
+resume and a new workflow. Cached previews are not sent on connection while
+the action server is absent.
+
+Base, sensors, TF, model and pose storage commands retain their independent
+provider checks. Cancellation, manager-wide abort/resume, and trajectory
+heartbeats are not gated by universal-action availability: a stop/recovery
+attempt must remain possible even if that interface is down. These commands
+still report their own dependency failures and supervision requirements.
+
 ## Joint limit threshold settings
 
 The WebSocket adapter sends the following read-only settings to every newly

@@ -1,4 +1,5 @@
 import asyncio
+from concurrent.futures import Future
 import json
 from pathlib import Path
 import threading
@@ -15,6 +16,7 @@ from teleoperation_backend import pad_config
 from teleoperation_backend.pad_config import load_pad_speed_limits
 from teleoperation_websocket.adapter import WebSocketAdapter
 from std_msgs.msg import Int32
+from rcl_interfaces.msg import ParameterType
 
 
 class FakePublisher:
@@ -26,12 +28,18 @@ class FakePublisher:
 
 
 class FakeClient:
+    ready = True
+
     def service_is_ready(self):
-        return False
+        return self.ready
 
 
 class FakeParameterValue:
     def __init__(self, value):
+        self.type = (
+            ParameterType.PARAMETER_STRING if isinstance(value, str)
+            else ParameterType.PARAMETER_DOUBLE
+        )
         self.double_value = value if isinstance(value, (int, float)) else 0.0
         self.string_value = value if isinstance(value, str) else ''
 
@@ -92,6 +100,9 @@ class FakeNode:
     def __init__(self):
         self.publishers = {}
         self.subscriptions = {}
+
+    def get_logger(self):
+        return Mock()
 
     def create_publisher(self, message_type, topic, depth):
         publisher = FakePublisher()
@@ -190,7 +201,129 @@ def test_enable_is_rejected_until_teleoperation_parameter_is_read():
     result = robot.command('teleoperation.enable', {})
 
     assert result['accepted'] is False
-    assert result['error']['code'] == 'teleoperation_parameter_unavailable'
+    assert result['error']['code'] == 'teleoperation_unavailable'
+
+
+@pytest.mark.parametrize('name,payload', [
+    ('teleoperation.enable', {}),
+    ('teleoperation.set_mode', {'mode': 'joint'}),
+    ('teleoperation.set_speed', {'percentage': 30.0}),
+    ('teleoperation.deadman', {'active': True}),
+    ('teleoperation.freedrive', {'active': True}),
+    ('arm.joint_jog', {'velocities': [1.0] * 6}),
+    ('arm.cartesian_jog', {}),
+])
+def test_missing_servo_rejects_arm_commands_but_not_base(name, payload):
+    robot, node = make_robot(FakeParameterClient(ready=False))
+    result = robot.command(name, payload)
+    assert not result['accepted']
+    assert result['error']['code'] == 'teleoperation_unavailable'
+    assert '/robot/arm_teleoperation_node' in result['error']['message']
+    assert robot.command('base.joystick', {
+        'twist': {'linear': [0.2, 0.0, 0.0], 'angular': [0.0, 0.0, 0.0]},
+    })['accepted']
+    robot.publish_base_velocity()
+    assert node.publishers['/robot/pad_teleop/cmd_vel'].messages[-1].linear.x == 0.2
+    status = robot.snapshot()['teleoperation']
+    assert not status['available']
+    assert status['speed_percentage'] is None
+    assert status['error'] == result['error']
+
+
+def test_servo_loss_revokes_authorization_and_reloads_parameters_on_recovery():
+    parameters = FakeParameterClient()
+    robot, node = make_robot(parameters)
+    robot.enabled = robot.deadman = robot.freedrive = True
+    robot._motion_kind, robot._motion_active = 'joint', True
+    parameters.ready = False
+
+    robot.tick(0.05)
+
+    assert not robot.availability()['available']
+    assert not robot.enabled and not robot.deadman and not robot.freedrive
+    assert node.publishers['/robot/arm/servo/deadman'].messages[-1].data is False
+    assert list(node.publishers[
+        '/robot/arm/servo/joint_teleoperation'
+    ].messages[-1].velocities) == [0.0] * 6
+    assert not asyncio.run(robot.set_reference_frame({
+        'mode': 'cartesian_tcp', 'frame_id': 'tool',
+    }))['accepted']
+    parameters.value, parameters.ready = 0.4, True
+    robot.tick(0.05)
+
+    status = robot.snapshot()['teleoperation']
+    assert status['available'] and status['error'] is None
+    assert status['speed_percentage'] == 40.0
+    assert not status['enabled'] and not status['deadman']
+
+
+def test_servo_readiness_requires_enable_and_disable_services():
+    robot, _ = make_robot()
+    robot._enable_client.ready = False
+    assert not robot.availability()['available']
+    robot._enable_client.ready = True
+    robot._disable_client.ready = False
+    robot.tick(0.05)
+    assert not robot.availability()['available']
+    robot._disable_client.ready = True
+    robot.tick(0.05)
+    assert robot.availability()['available']
+
+
+def test_late_enable_response_cannot_reenable_after_servo_recovery():
+    parameters = FakeParameterClient()
+    robot, _ = make_robot(parameters)
+    pending = Future()
+    robot._enable_client.call_async = Mock(return_value=pending)
+    assert robot.command('teleoperation.enable', {})['accepted']
+    parameters.ready = False
+    robot.tick(0.05)
+    parameters.ready = True
+    robot.tick(0.05)
+    assert robot.availability()['available']
+    pending.set_result(SimpleNamespace(success=True, message='enabled'))
+    assert not robot.enabled
+
+
+@pytest.mark.parametrize('response', [
+    FakeParameterResponse('not a double'),
+    FakeParameterResponse(float('nan')),
+    FakeParameterResponse(tcp_frame_id=''),
+])
+def test_invalid_servo_parameters_report_error_and_recover(response, monkeypatch):
+    parameters = FakeParameterClient()
+    parameters.get_parameters = Mock(return_value=FakeFuture(response))
+    robot, _ = make_robot(parameters)
+    assert not robot.availability()['available']
+    assert 'invalid parameter response' in robot.availability()['error']['message']
+    parameters.get_parameters.return_value = FakeFuture(FakeParameterResponse())
+    monkeypatch.setattr(
+        'teleoperation_backend.robots.real_robot.time.monotonic',
+        lambda: robot._next_teleoperation_parameter_query + 0.01,
+    )
+    robot.tick(0.05)
+    assert robot.availability()['available']
+
+
+def test_servo_parameter_timeout_retries_and_ignores_late_response(monkeypatch):
+    parameters = FakeParameterClient()
+    pending = Future()
+    pending.set_running_or_notify_cancel()
+    parameters.get_parameters = Mock(return_value=pending)
+    clock = [100.0]
+    monkeypatch.setattr(
+        'teleoperation_backend.robots.real_robot.time.monotonic', lambda: clock[0],
+    )
+    robot, _ = make_robot(parameters)
+    clock[0] += 2.1
+    robot.tick(0.05)
+    assert 'timed out' in robot.availability()['error']['message']
+    pending.set_result(FakeParameterResponse(0.9))
+    assert not robot.availability()['available']
+    parameters.get_parameters.return_value = FakeFuture(FakeParameterResponse(0.25))
+    clock[0] += 1.1
+    robot.tick(0.05)
+    assert robot.snapshot()['teleoperation']['speed_percentage'] == 25.0
 
 
 def test_deadman_and_mode_publish_to_teleoperation_topics():

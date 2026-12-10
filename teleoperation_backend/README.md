@@ -11,11 +11,40 @@ ros2 launch teleoperation_backend teleoperation_backend.launch.py
 ```
 
 `config_file:=/absolute/path/backend.yaml` selects another configuration. The
-launch starts the TF observation and Cartesian IK action servers and waits for
-the configured `robot.teleoperation_node_name` parameter service before
-starting the backend. The supplied configuration uses
+launch starts the backend and the TF observation and Cartesian IK action servers
+immediately; missing arm providers do not delay startup or remove endpoints.
+The supplied `robot.teleoperation_node_name` is
 `/robot/robot/arm_teleoperation_node`. A real teleoperation node or an enabled
-standalone mock servo must provide that endpoint.
+standalone mock servo must provide that interface before arm teleoperation is
+available.
+
+Servo readiness requires its parameter, enable, and disable services plus valid
+`default_velocity_percentage` (double), `ee_frame_id`, and `planning_frame_id`
+(strings). Parameter requests are asynchronous, time out after two seconds, and
+retry after one second on timeout/failure. `teleoperation_status` and
+`telemetry.teleoperation` include `available` and `error`. When unavailable,
+Servo commands and Cartesian IK target/reset commands return
+`teleoperation_unavailable`; mode is `unknown` and speed is `null`, not cached
+data. Loss of readiness clears enabled/deadman/freedrive state and stops local
+jog output. Recovery reloads settings but never automatically re-enables motion.
+
+The universal arm interface is checked independently through
+`arm_goals.move_action_name` and `arm_goals.approve_service_name`, not Servo
+readiness. `arm_availability` reports planning/execution readiness and explicit
+errors at connection time and on changes. Without the action server, planning,
+confirmation/execution and cached-plan queries fail with
+`arm_action_unavailable`; cached previews are not sent on connection. A missing
+approval service produces `arm_approval_unavailable` for confirmation.
+Provider loss during an active workflow requests the existing manager-wide
+stop/cancel path; recovery still requires explicit operator resume and a new
+workflow.
+
+Base joystick, sensors, joint-state feedback, TF, model access and pose storage
+remain independent, subject to their own providers. In particular, real joint
+states are not hidden just because Servo is down. Cancellation, manager-wide
+abort, explicit resume and trajectory heartbeats remain registered independently
+of the universal interface so stop/recovery attempts are never gated by it.
+See the [WebSocket availability contract](docs/WEBSOCKET_PROTOCOL.md#arm-provider-availability).
 
 The backend subscribes to the same configured interfaces regardless of their
 provider. Important defaults include `/robot/joint_states`,

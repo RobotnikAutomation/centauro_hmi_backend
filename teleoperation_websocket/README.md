@@ -26,6 +26,26 @@ with a 1800-second ping timeout. It has no built-in authentication or TLS.
 Restrict access or add deployment-level security. The mock is never launched
 by this package.
 
+## Startup and unavailable arm providers
+
+The backend and WebSocket server start fully even if the configured arm
+teleoperation node or `move_arm_universal_interface` is absent. All commands
+remain registered. Each connection receives `teleoperation_status` and
+`arm_availability`, including `available` and an `error` object when a dependency
+is missing; changes are broadcast as providers disappear or recover.
+Servo commands and Cartesian IK targets/reset fail with
+`teleoperation_unavailable`. Planning, confirmation/execution and cached-plan
+queries fail with `arm_action_unavailable` when the universal action is absent;
+confirmation also requires its approval service (`arm_approval_unavailable`).
+Non-periodic commands report these errors in `ack.payload.error`; periodic
+commands report them in an `error` message. No failed motion request is queued.
+
+Base, sensors, joint states, TF, model and pose storage endpoints remain
+independent. Dependency recovery does not require restarting the backend or
+reconnecting WebSocket, and never automatically resumes motion.
+See the [availability contract](../teleoperation_backend/docs/WEBSOCKET_PROTOCOL.md#arm-provider-availability)
+and [backend readiness details](../teleoperation_backend/README.md).
+
 ## Joint limit thresholds
 
 The adapter exposes read-only HMI settings loaded at startup from ROS 2

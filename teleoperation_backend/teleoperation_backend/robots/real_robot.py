@@ -5,6 +5,7 @@ import time
 
 from control_msgs.msg import JointJog
 from geometry_msgs.msg import Twist, TwistStamped
+from rcl_interfaces.msg import ParameterType
 from rclpy.parameter_client import AsyncParameterClient
 from rclpy.parameter import Parameter
 from sensor_msgs.msg import JointState
@@ -51,6 +52,15 @@ class RobotnikTeleoperationRobot:
         self.speed_percentage = 0.0
         self._teleoperation_speed_loaded = False
         self._teleoperation_speed_request_pending = False
+        self._teleoperation_parameter_future = None
+        self._teleoperation_parameter_deadline = 0.0
+        self._next_teleoperation_parameter_query = 0.0
+        self._teleoperation_node_name = teleoperation_node_name
+        self._teleoperation_session = None
+        self._availability_error = {
+            "code": "teleoperation_unavailable",
+            "message": f"Arm teleoperation is unavailable: waiting for {teleoperation_node_name}",
+        }
         self._tcp_frame_id = "robot_arm_tool0"
         self._base_frame_id = "robot_arm_base_link"
         self._reference_frame_update_pending = False
@@ -106,40 +116,111 @@ class RobotnikTeleoperationRobot:
         self._request_teleoperation_parameters()
 
     def _request_teleoperation_parameters(self):
-        if self._teleoperation_speed_loaded or self._teleoperation_speed_request_pending:
-            return
-        if not self._teleoperation_parameter_client.services_are_ready():
-            return
-        try:
-            future = self._teleoperation_parameter_client.get_parameters([
-                "default_velocity_percentage", "ee_frame_id", "planning_frame_id",
-            ])
-        except Exception as exc:
-            self.last_status_reason = f"teleoperation_parameter_error:{exc}"
-            return
-        self._teleoperation_speed_request_pending = True
-        future.add_done_callback(self._teleoperation_parameters_complete)
+        """Retry readiness asynchronously, bounding each parameter request."""
+        with self._lock:
+            if not self._teleoperation_services_ready():
+                self._mark_teleoperation_unavailable("required ROS services are unavailable")
+                return
+            now = time.monotonic()
+            if self._teleoperation_speed_request_pending:
+                if now < self._teleoperation_parameter_deadline:
+                    return
+                self._mark_teleoperation_unavailable("parameter query timed out")
+                self._next_teleoperation_parameter_query = now + 1.0
+            if self._teleoperation_speed_loaded or now < self._next_teleoperation_parameter_query:
+                return
+            try:
+                future = self._teleoperation_parameter_client.get_parameters([
+                    "default_velocity_percentage", "ee_frame_id", "planning_frame_id",
+                ])
+            except (RuntimeError, ValueError, TypeError) as exc:
+                self._mark_teleoperation_unavailable(f"parameter query failed: {exc}")
+                self._next_teleoperation_parameter_query = now + 1.0
+                return
+            self._teleoperation_parameter_future = future
+            self._teleoperation_parameter_deadline = now + 2.0
+            self._teleoperation_speed_request_pending = True
+            future.add_done_callback(self._teleoperation_parameters_complete)
+
+    def _teleoperation_services_ready(self):
+        return (
+            self._teleoperation_parameter_client.services_are_ready()
+            and self._enable_client.service_is_ready()
+            and self._disable_client.service_is_ready()
+        )
+
+    def _mark_teleoperation_unavailable(self, reason):
+        """Revoke arm authorization and cached settings without affecting base control."""
+        error = {
+            "code": "teleoperation_unavailable",
+            "message": f"Arm teleoperation is unavailable ({self._teleoperation_node_name}): {reason}",
+        }
+        if error != self._availability_error:
+            self.node.get_logger().warning(error["message"])
+        self._availability_error = error
+        self.last_status_reason = "teleoperation_unavailable"
+        self._teleoperation_speed_loaded = False
+        self._teleoperation_session = None
+        self._reference_frame_update_pending = False
+        self._teleoperation_speed_request_pending = False
+        # Clear the token before cancelling so late callbacks cannot restore old settings.
+        future = self._teleoperation_parameter_future
+        self._teleoperation_parameter_future = None
+        if future is not None:
+            future.cancel()
+        if self.enabled or self.deadman or self.freedrive or self._motion_active:
+            self._publish_bool(self._deadman_pub, False)
+            self._publish_bool(self._freedrive_pub, False)
+            self._publish_zero_motion()
+        self.enabled = self.deadman = self.freedrive = False
+        self.mode = "unknown"
+        self._speed_was_set_by_hmi = False
+        self._pending_speed_update = False
+
+    def availability(self):
+        """Return live Servo readiness, never treating cached parameters as liveness."""
+        with self._lock:
+            if not self._teleoperation_services_ready():
+                self._mark_teleoperation_unavailable("required ROS services are unavailable")
+            return {
+                "available": self._teleoperation_speed_loaded,
+                "error": None if self._teleoperation_speed_loaded else dict(self._availability_error),
+            }
 
     def _teleoperation_parameters_complete(self, future):
         with self._lock:
+            if future is not self._teleoperation_parameter_future:
+                return
+            self._teleoperation_parameter_future = None
             self._teleoperation_speed_request_pending = False
             try:
                 response = future.result()
                 if len(response.values) != 3:
                     raise ValueError("expected speed and reference-frame parameters")
+                if [value.type for value in response.values] != [
+                    ParameterType.PARAMETER_DOUBLE,
+                    ParameterType.PARAMETER_STRING,
+                    ParameterType.PARAMETER_STRING,
+                ]:
+                    raise ValueError("expected a double speed and string reference-frame parameters")
                 fraction = float(response.values[0].double_value)
                 if not math.isfinite(fraction) or not 0.0 <= fraction <= 1.0:
                     raise ValueError("default_velocity_percentage must be between 0.0 and 1.0")
                 tcp_frame_id = self._validate_frame_id(response.values[1].string_value)
                 base_frame_id = self._validate_frame_id(response.values[2].string_value)
-            except Exception as exc:
-                self.last_status_reason = f"teleoperation_parameter_error:{exc}"
+            except (RuntimeError, ValueError, TypeError) as exc:
+                self._mark_teleoperation_unavailable(f"invalid parameter response: {exc}")
+                self._next_teleoperation_parameter_query = time.monotonic() + 1.0
+                return
+            if not self._teleoperation_services_ready():
+                self._mark_teleoperation_unavailable("required ROS services are unavailable")
                 return
 
             self._teleoperation_speed_percentage = fraction * 100.0
             self._tcp_frame_id = tcp_frame_id
             self._base_frame_id = base_frame_id
             self._teleoperation_speed_loaded = True
+            self._teleoperation_session = object()
             if not self._speed_was_set_by_hmi:
                 self.speed_percentage = self._teleoperation_speed_percentage
             else:
@@ -189,6 +270,9 @@ class RobotnikTeleoperationRobot:
         return {"accepted": True}
 
     async def set_reference_frame(self, payload):
+        availability = self.availability()
+        if not availability["available"]:
+            return {"accepted": False, "error": availability["error"]}
         mode = payload.get("mode")
         parameter_names = {
             "tcp": "ee_frame_id",
@@ -230,6 +314,7 @@ class RobotnikTeleoperationRobot:
             except (RuntimeError, TypeError) as exc:
                 return self._rejected("reference_frame_update_failed", str(exc))
             self._reference_frame_update_pending = True
+            session = self._teleoperation_session
 
         loop = asyncio.get_running_loop()
         completion = loop.create_future()
@@ -239,13 +324,13 @@ class RobotnikTeleoperationRobot:
             if error is not None:
                 loop.call_soon_threadsafe(
                     self._complete_reference_frame_update,
-                    completion, parameter_name, frame_id, None, str(error),
+                    completion, parameter_name, frame_id, None, str(error), session,
                 )
             else:
                 response = done.result()
                 loop.call_soon_threadsafe(
                     self._complete_reference_frame_update,
-                    completion, parameter_name, frame_id, response, None,
+                    completion, parameter_name, frame_id, response, None, session,
                 )
 
         future.add_done_callback(finish_update)
@@ -266,7 +351,7 @@ class RobotnikTeleoperationRobot:
         }
 
     def _complete_reference_frame_update(
-        self, completion, parameter_name, frame_id, response, error,
+        self, completion, parameter_name, frame_id, response, error, session,
     ):
         accepted = False
         if error is None:
@@ -279,7 +364,11 @@ class RobotnikTeleoperationRobot:
                 accepted = True
 
         with self._lock:
-            self._reference_frame_update_pending = False
+            if session is not self._teleoperation_session:
+                accepted = False
+                error = "Teleoperation provider changed during the reference-frame update"
+            else:
+                self._reference_frame_update_pending = False
             if accepted:
                 if parameter_name == "ee_frame_id":
                     self._tcp_frame_id = frame_id
@@ -327,12 +416,18 @@ class RobotnikTeleoperationRobot:
             future = client.call_async(Trigger.Request())
         except (RuntimeError, TypeError) as exc:
             return self._rejected("teleoperation_request_failed", str(exc))
-        future.add_done_callback(lambda completed: self._service_complete(completed, enable))
+        session = self._teleoperation_session
+        future.add_done_callback(
+            lambda completed: self._service_complete(completed, enable, session)
+        )
         self.last_status_reason = "enable_requested" if enable else "disable_requested"
         return {"accepted": True}
 
-    def _service_complete(self, future, enable):
+    def _service_complete(self, future, enable, session):
         with self._lock:
+            # A reply from the previous provider must not re-enable a recovered session.
+            if session is not self._teleoperation_session:
+                return
             try:
                 response = future.result()
             except Exception as exc:
@@ -340,6 +435,8 @@ class RobotnikTeleoperationRobot:
                 return
             if not response.success:
                 self.last_status_reason = response.message or "teleoperation_service_rejected"
+                return
+            if enable and not self.availability()["available"]:
                 return
             self.enabled = enable
             if enable:
@@ -461,6 +558,14 @@ class RobotnikTeleoperationRobot:
 
     def command(self, name, payload):
         with self._lock:
+            if name in {
+                "teleoperation.enable", "teleoperation.set_mode", "teleoperation.set_speed",
+                "teleoperation.deadman", "teleoperation.freedrive",
+                "arm.joint_jog", "arm.cartesian_jog",
+            }:
+                availability = self.availability()
+                if not availability["available"]:
+                    return {"accepted": False, "error": availability["error"]}
             if name == "teleoperation.enable":
                 return self._request_teleoperation(True)
             if name == "teleoperation.disable":
@@ -550,6 +655,7 @@ class RobotnikTeleoperationRobot:
 
     def snapshot(self):
         with self._lock:
+            availability = self.availability()
             return {
                 "joint_names": list(JOINT_NAMES),
                 "positions": list(self._positions),
@@ -558,12 +664,13 @@ class RobotnikTeleoperationRobot:
                 "frame_id": "robot_arm_base_link",
                 "tool_frame": "robot_arm_tool0",
                 "teleoperation": {
+                    **availability,
                     "enabled": self.enabled,
                     "active": self.enabled and self.deadman and not self.freedrive,
                     "deadman": self.deadman,
                     "freedrive": self.freedrive,
-                    "mode": self.mode,
-                    "speed_percentage": self.speed_percentage,
+                    "mode": self.mode if availability["available"] else "unknown",
+                    "speed_percentage": self.speed_percentage if availability["available"] else None,
                     "safety": "unknown",
                     "reason": self.last_status_reason,
                 },

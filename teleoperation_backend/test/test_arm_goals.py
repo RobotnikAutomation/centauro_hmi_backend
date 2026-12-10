@@ -61,6 +61,45 @@ def make_bridge(**parameters):
     return bridge, action, approve, abort, resume, events
 
 
+def test_arm_provider_availability_recovers_without_recreating_endpoints():
+    bridge, action, approve, *_ = make_bridge()
+    action.ready = False
+    status = bridge.availability()
+    assert not status['available'] and not status['planning_available']
+    assert status['error']['code'] == 'arm_action_unavailable'
+    assert not bridge.command('poses.execute', {'pose_name': 'home'})['accepted']
+    action.ready = True
+    approve.service_is_ready.return_value = False
+    status = bridge.availability()
+    assert status['planning_available'] and not status['execution_available']
+    assert status['error']['code'] == 'arm_approval_unavailable'
+    approve.service_is_ready.return_value = True
+    assert bridge.availability()['available']
+    assert bridge.availability()['error'] is None
+    plan(bridge, action)
+
+
+def test_arm_provider_loss_hides_cached_plan_and_keeps_stop_path_working():
+    bridge, action, approve, abort, _, events = make_bridge()
+    ids, handle = plan(bridge, action)
+    preview(bridge, ids)
+    action.ready = False
+    for name in ('arm.get_planned_trajectory', 'arm.confirm_plan', 'arm.execute_trajectory'):
+        result = bridge.command(name, ids, owner=OWNER)
+        assert result['error']['code'] == 'arm_action_unavailable'
+    approve.call_async.assert_not_called()
+    assert not any(kind == 'planned_trajectory' for kind, _ in bridge.initial_messages())
+
+    bridge._expire()
+
+    assert bridge._blocked
+    assert handle.cancel_count == 1
+    assert len(abort.goals) == 1
+    assert any(payload.get('reason') == 'arm_action_unavailable' for _, payload in events)
+    action.ready = True
+    assert not bridge.command('arm.confirm_plan', ids, owner=OWNER)['accepted']
+
+
 def plan(bridge, action, *, accept=True, owner=OWNER):
     assert bridge.command('arm.trajectory_deadman', {'active': True}, owner=owner)['accepted']
     ack = bridge.command('arm.plan_to_named_pose', {'pose_name': 'home'}, 'plan-request', owner)

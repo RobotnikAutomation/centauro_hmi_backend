@@ -150,6 +150,7 @@ class TeleoperationBackend(Node):
         self._event_listeners = []
         self._event_listeners_lock = threading.Lock()
         self._last_teleoperation_status = None
+        self._last_arm_availability = None
         self._last_real_robot_status = None
         self._last_real_constraints = None
         self.tf_frames = TfFramesBridge(self)
@@ -178,7 +179,7 @@ class TeleoperationBackend(Node):
         ik_namespace = str(self.get_parameter('ik.namespace').value).strip('/')
         self.ik_bridge = CartesianIkBridge(
             self,
-            self.publish_event,
+            self._publish_ik_event,
             str(self.get_parameter('ik.target_frame').value),
             str(self.get_parameter('ik.base_frame').value),
             f'/{ik_namespace}/follow_tcp_target' if ik_namespace else '/follow_tcp_target',
@@ -256,6 +257,8 @@ class TeleoperationBackend(Node):
             self._last_real_constraints = constraints
             messages.append(('constraints', constraints))
         messages.append(('tf_frames', self.tf_frames.snapshot()))
+        messages.append(('teleoperation_status', self.robot.snapshot()['teleoperation']))
+        messages.append(('arm_availability', self.arm_goals.availability()))
         messages.extend(self.arm_goals.initial_messages())
         return messages
 
@@ -313,6 +316,9 @@ class TeleoperationBackend(Node):
         if name in ARM_COMMANDS:
             result = self.arm_goals.command(name, payload, request_id, owner)
         elif name in ('arm.cartesian_target', 'arm.cartesian_target.reset'):
+            availability = self.robot.availability()
+            if not availability['available']:
+                return CommandOutcome({'accepted': False, 'error': availability['error']})
             ik_bridge = getattr(self, 'ik_bridge', None)
             if ik_bridge is None:
                 return CommandOutcome({
@@ -430,6 +436,12 @@ class TeleoperationBackend(Node):
         if teleoperation != self._last_teleoperation_status:
             self._last_teleoperation_status = dict(teleoperation)
             self.publish_event('teleoperation_status', teleoperation)
+        arm_availability = self.arm_goals.availability()
+        if arm_availability != self._last_arm_availability:
+            self._last_arm_availability = arm_availability
+            self.publish_event('arm_availability', arm_availability)
+            if not arm_availability['available']:
+                self.get_logger().warning(arm_availability['error']['message'])
         if self.robot.operation:
             self.publish_event('operation_status', {'operation_id': self.robot.operation.operation_id, 'status': self.robot.operation.status, 'progress': self.robot.operation.progress})
         for kind, event_payload in events:
@@ -451,6 +463,20 @@ class TeleoperationBackend(Node):
             listeners = tuple(self._event_listeners)
         for listener in listeners:
             listener(event)
+
+    def _publish_ik_event(self, kind, payload):
+        """Report dependency loss instead of forwarding in-flight Servo-dependent data."""
+        availability = self.robot.availability()
+        if not availability['available']:
+            unavailable_payload = {
+                'final': payload.get('final', False), 'success': False,
+                'error': availability['error'], 'message': availability['error']['message'],
+            }
+            if 'request_id' in payload:
+                unavailable_payload['request_id'] = payload['request_id']
+            payload = unavailable_payload
+        self.publish_event(kind, payload)
+
     def destroy_node(self):
         if self._shutting_down:
             return

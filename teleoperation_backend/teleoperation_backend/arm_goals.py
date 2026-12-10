@@ -209,6 +209,8 @@ class ArmGoalsBridge:
                     raise ValueError(f'arm_goals.{key} exceeds the ROS float32 range')
                 config[key] = number
         self._timeout = config['response_timeout_sec']
+        self._move_action_name = config['move_action_name']
+        self._approve_service_name = config['approve_service_name']
         self._velocity = config['default_velocity']
         self._acceleration = config['default_acceleration']
         self._publish = publish_event
@@ -266,6 +268,12 @@ class ArmGoalsBridge:
                 return self._request_stop('operator_abort', request_id)
         if name == 'arm.resume_execution':
             return self._resume_execution(payload, request_id)
+        if name in CONFIRM_COMMANDS | {'arm.get_planned_trajectory'}:
+            if not self._action.server_is_ready():
+                return self._rejected(
+                    'arm_action_unavailable',
+                    f'Universal arm action server is unavailable: {self._move_action_name}',
+                )
         with self._lock:
             operation = self._find(payload)
             if operation is None:
@@ -281,6 +289,26 @@ class ArmGoalsBridge:
             if name in CANCEL_COMMANDS:
                 return self._cancel(operation, request_id)
         return self._rejected('unsupported_command', f'Unsupported arm command: {name}')
+
+    def availability(self):
+        """Report planner/approval readiness independently of Servo and stop controls."""
+        planning = self._action.server_is_ready()
+        execution = planning and self._approve.service_is_ready()
+        error = None
+        if not planning:
+            error = {
+                'code': 'arm_action_unavailable',
+                'message': f'Universal arm action server is unavailable: {self._move_action_name}',
+            }
+        elif not execution:
+            error = {
+                'code': 'arm_approval_unavailable',
+                'message': f'Arm approval service is unavailable: {self._approve_service_name}',
+            }
+        return {
+            'available': bool(execution), 'planning_available': bool(planning),
+            'execution_available': bool(execution), 'error': error,
+        }
 
     def _fresh(self, owner, now):
         heartbeat = self._heartbeats.get(owner)
@@ -487,6 +515,8 @@ class ArmGoalsBridge:
                 self._status(operation)
 
     def _preview(self, message):
+        if message.state != 'FINISHED' and not self._action.server_is_ready():
+            return
         identifier = str(uuid.UUID(bytes=bytes(message.goal_info.goal_id.uuid)))
         display = message_to_ordereddict(message.trajectory)
         with self._lock:
@@ -644,6 +674,10 @@ class ArmGoalsBridge:
     def _expire(self):
         with self._lock:
             now = time.monotonic()
+            if not self._action.server_is_ready():
+                self._external_preview = None
+                if any(not op.final and not op.cancel_requested for op in self._operations.values()):
+                    self._request_stop('arm_action_unavailable', None)
             self._check_deadman(now)
             for operation in tuple(self._operations.values()):
                 if (not operation.final and operation.handle is None
@@ -850,10 +884,12 @@ class ArmGoalsBridge:
 
     def initial_messages(self):
         with self._lock:
-            previews = [deepcopy(op.preview) for op in self._operations.values()
-                        if not op.final and op.preview is not None]
-            if self._external_preview is not None and self._external_preview['state'] != 'FINISHED':
-                previews.append(deepcopy(self._external_preview))
+            previews = []
+            if self._action.server_is_ready():
+                previews = [deepcopy(op.preview) for op in self._operations.values()
+                            if not op.final and op.preview is not None]
+                if self._external_preview is not None and self._external_preview['state'] != 'FINISHED':
+                    previews.append(deepcopy(self._external_preview))
             return [('planned_trajectory', payload) for payload in previews] + [
                 ('trajectory_deadman_status', deepcopy(self._deadman_status))]
 

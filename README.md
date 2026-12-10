@@ -36,8 +36,11 @@ Both compositions use the ROS node name `teleoperation_backend`. Custom
 node-specific parameter YAML files must use that name as their top-level key.
 Python imports, executables and launch files also use the new names.
 
-Both wait for the configured robot teleoperation node and start the IK and TF
-observation support nodes. Do not start both compositions together. The
+Both start immediately, including the IK and TF observation support nodes,
+even when arm providers are unavailable. WebSocket clients receive dependency
+status and explicit errors for unavailable arm commands; unrelated endpoints
+remain usable. Providers can recover without restarting the backend.
+Do not start both compositions together. The
 WebSocket server listens on `0.0.0.0:8765` by default (local clients can use
 `ws://127.0.0.1:8765`); see the
 [protocol](teleoperation_backend/docs/WEBSOCKET_PROTOCOL.md).

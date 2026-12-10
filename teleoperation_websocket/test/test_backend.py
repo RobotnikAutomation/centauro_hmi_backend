@@ -5,6 +5,7 @@ import io
 import json
 import math
 import threading
+import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 import zipfile
@@ -51,7 +52,8 @@ def make_backend():
     backend.robot = Mock()
     backend.robot.command.return_value = {'accepted': True}
     backend.robot.take_events.return_value = []
-    backend.robot.snapshot.return_value = {}
+    backend.robot.availability.return_value = {'available': True, 'error': None}
+    backend.robot.snapshot.return_value = {'teleoperation': {'available': True, 'error': None}}
     backend.adapter.transport = FakeTransport()
     backend.robot_model = FakeModelProvider()
     backend.robot_description = None
@@ -65,6 +67,9 @@ def make_backend():
     backend.tf_frames = Mock()
     backend.tf_observation = Mock()
     backend.arm_goals = Mock()
+    backend.arm_goals.availability.return_value = {
+        'available': True, 'planning_available': True, 'execution_available': True, 'error': None,
+    }
     backend.arm_goals.initial_messages.return_value = []
     backend.tf_frames.snapshot.return_value = {'frames': []}
     backend._last_tf_frames = None
@@ -141,6 +146,76 @@ def test_decoded_command_dispatch_returns_events_without_transport():
     assert backend.events == []
 
 
+def test_full_backend_websocket_starts_without_arm_providers(tmp_path, monkeypatch):
+    from teleoperation_backend import pad_config
+    from teleoperation_backend import teleoperation_backend as backend_module
+
+    prefix = '/hmi_unavailable_' + uuid.uuid4().hex
+    (tmp_path / 'test_pad.yaml').write_text(yaml.safe_dump({
+        '/**': {'robotnik_pad': {'ros__parameters': {
+            'Movement': {'max_linear_speed': 0.7, 'max_angular_speed': 1.2},
+        }}},
+    }))
+    config = tmp_path / 'backend.yaml'
+    config.write_text(yaml.safe_dump({'teleoperation_backend': {'ros__parameters': {
+        'robot_model.package': 'test_model',
+        'robot.pad_model': 'test_pad',
+        'robot.pad_config_package': 'test_pad_package',
+        'robot.pad_config_directory': '.',
+        'robot.teleoperation_node_name': prefix + '/servo',
+        'robot.base_cmd_vel_topic': prefix + '/base_cmd_vel',
+        'robot.joint_states_topic': prefix + '/joint_states',
+        'robot.description_topic': prefix + '/robot_description',
+        'arm_goals.move_action_name': prefix + '/move',
+        'arm_goals.approve_service_name': prefix + '/approve',
+        'arm_goals.abort_action_name': prefix + '/abort',
+        'arm_goals.resume_service_name': prefix + '/resume',
+        'arm_goals.preview_topic_name': prefix + '/preview',
+    }}}))
+    monkeypatch.setattr(pad_config, 'get_package_share_directory', lambda _: str(tmp_path))
+    monkeypatch.setattr(backend_module, 'get_package_share_directory', lambda _: str(tmp_path))
+    rclpy.init(args=['--ros-args', '--params-file', str(config)])
+    backend = None
+
+    async def check():
+        adapter = WebSocketAdapter(backend, '127.0.0.1', 0)
+        try:
+            await adapter.start()
+            port = adapter.transport._server.sockets[0].getsockname()[1]
+            async with websockets.connect(f'ws://127.0.0.1:{port}') as client:
+                initial = {}
+                while 'joint_limit_thresholds' not in initial:
+                    reply = json.loads(await asyncio.wait_for(client.recv(), 3.0))
+                    initial[reply['type']] = reply['payload']
+                assert not initial['teleoperation_status']['available']
+                assert not initial['arm_availability']['available']
+                for name, fields, error_code in [
+                    ('teleoperation.enable', {}, 'teleoperation_unavailable'),
+                    ('arm.plan_to_named_pose', {'pose_name': 'home'}, 'arm_action_unavailable'),
+                    ('joint_limits.slowdown.get', {}, None),
+                ]:
+                    await client.send(json.dumps({
+                        'request_id': name, 'payload': {'name': name, **fields},
+                    }))
+                    while True:
+                        reply = json.loads(await asyncio.wait_for(client.recv(), 3.0))
+                        if reply['type'] == 'ack' and reply.get('request_id') == name:
+                            break
+                    assert reply['payload']['accepted'] is (error_code is None)
+                    if error_code is not None:
+                        assert reply['payload']['error']['code'] == error_code
+        finally:
+            await adapter.stop()
+
+    try:
+        backend = TeleoperationBackend()
+        asyncio.run(check())
+    finally:
+        if backend is not None:
+            backend.destroy_node()
+        rclpy.shutdown()
+
+
 def test_decoded_tf_command_keeps_request_and_owner():
     backend = make_backend()
     owner = object()
@@ -181,6 +256,97 @@ def test_reconnect_receives_current_arm_preview_and_disconnect_revokes_supervisi
     backend.disconnect_owner(owner)
     backend.arm_goals.disconnect_owner.assert_called_once_with(owner)
     backend.arm_goals.shutdown.assert_not_called()
+
+
+def test_websocket_connects_with_dependency_errors_and_keeps_unrelated_endpoints():
+    backend = make_backend()
+    backend.get_logger = lambda: Mock()
+    backend.adapter.transport.clients = set()
+    servo_error = {'code': 'teleoperation_unavailable', 'message': 'Servo node is unavailable'}
+    arm_error = {'code': 'arm_action_unavailable', 'message': 'Universal interface is unavailable'}
+    backend.robot.availability.return_value = {'available': False, 'error': servo_error}
+    backend.robot.snapshot.return_value = {
+        'teleoperation': {'available': False, 'error': servo_error},
+    }
+    backend.arm_goals.availability.return_value = {
+        'available': False, 'planning_available': False,
+        'execution_available': False, 'error': arm_error,
+    }
+    backend.tf_observation.command.return_value = {'accepted': True}
+    backend.ik_bridge = Mock()
+    client = FakeWebSocket()
+    asyncio.run(backend.adapter.connected(client))
+    initial = {message['type']: message['payload']
+               for raw in client.messages if (message := json.loads(raw))}
+    assert initial['teleoperation_status']['error'] == servo_error
+    assert initial['arm_availability']['error'] == arm_error
+    assert 'joint_limit_thresholds' in initial
+
+    for name in ('arm.cartesian_target', 'arm.cartesian_target.reset'):
+        send(backend, client, {'request_id': 'denied', 'payload': {'name': name}})
+        response = json.loads(client.messages[-1])
+        assert response['request_id'] == 'denied'
+        if name == 'arm.cartesian_target':
+            assert response['type'] == 'error'
+            assert response['payload'] == servo_error
+        else:
+            assert not response['payload']['accepted']
+            assert response['payload']['error'] == servo_error
+    backend.ik_bridge.command.assert_not_called()
+    backend.ik_bridge.reset_to_current_tcp.assert_not_called()
+    send(backend, client, {'payload': {
+        'name': 'tf.lookup', 'reference_frame': 'base', 'observed_frame': 'tool',
+    }})
+    assert json.loads(client.messages[-1])['payload']['accepted']
+    send(backend, client, {'payload': {'name': 'robot.model.get'}})
+    assert json.loads(client.messages[-1])['payload']['accepted']
+
+
+@pytest.mark.parametrize('kind, correlation', [
+    ('ik_solution', {}),
+    ('cartesian_target_reset', {'request_id': 'reset-1'}),
+])
+def test_inflight_ik_results_do_not_expose_data_after_servo_loss(kind, correlation):
+    backend = make_backend()
+    error = {'code': 'teleoperation_unavailable', 'message': 'Servo node is unavailable'}
+    backend.robot.availability.return_value = {'available': False, 'error': error}
+    backend._publish_ik_event(kind, {
+        'final': False, 'positions': [0.2] * 6, 'joint_names': ['joint'] * 6, **correlation,
+    })
+    assert backend.events == [(kind, {
+        'final': False, 'success': False, 'error': error, 'message': error['message'],
+        **correlation,
+    })]
+
+
+def test_dependency_status_changes_are_broadcast_with_errors_and_recovery():
+    backend = make_backend()
+    backend.get_parameter = lambda _: SimpleNamespace(value=20.0)
+    backend._last_teleoperation_status = backend._last_arm_availability = None
+    backend.robot.operation = None
+    backend.ik_bridge = Mock()
+    backend.state_pub = Mock()
+    backend.robot.snapshot.return_value = {
+        'feedback_available': False, 'teleoperation': {'available': True, 'error': None},
+    }
+    ready = dict(backend.arm_goals.availability.return_value)
+    error = {'code': 'arm_action_unavailable', 'message': 'Universal interface is unavailable'}
+    unavailable = {
+        'available': False, 'planning_available': False,
+        'execution_available': False, 'error': error,
+    }
+
+    backend.tick()
+    backend.tick()
+    backend.get_logger = lambda: Mock()
+    backend.arm_goals.availability.return_value = unavailable
+    backend.tick()
+    backend.arm_goals.availability.return_value = ready
+    backend.tick()
+
+    assert [payload for kind, payload in backend.events if kind == 'arm_availability'] == [
+        ready, unavailable, ready,
+    ]
 
 
 def test_decoded_model_download_returns_chunks_to_adapter():
@@ -262,6 +428,10 @@ def test_initial_messages_do_not_require_transport():
         ('robot_description', {'topic': '/robot/robot_description', 'data': '<robot/>'}),
         ('robot_status', {'battery_percentage': 50.0}),
         ('tf_frames', {'frames': []}),
+        ('teleoperation_status', {'available': True, 'error': None}),
+        ('arm_availability', {
+            'available': True, 'planning_available': True, 'execution_available': True, 'error': None,
+        }),
     ]
 
 

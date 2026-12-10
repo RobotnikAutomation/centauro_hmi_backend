@@ -11,6 +11,25 @@ from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, Opaq
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def test_support_nodes_start_backend_without_waiting_for_arm_providers(monkeypatch):
+    from teleoperation_backend import launch_support
+
+    factory = Mock()
+    monkeypatch.setattr(launch_support, 'Node', factory)
+    monkeypatch.setattr(launch_support, 'get_package_share_directory', lambda _: '/tmp/ik')
+    backend = object()
+
+    actions = launch_support.backend_actions(backend, {
+        'ik.config_package': 'ik', 'ik.config_file': 'config.yaml',
+    })
+
+    assert actions[0] is backend
+    assert len(actions) == 3
+    assert [call.kwargs['executable'] for call in factory.call_args_list] == [
+        'ik_action_server', 'tf_action_server',
+    ]
+
+
 def test_backend_launch_uses_renamed_node_and_config(monkeypatch):
     launch_file = ROOT / 'teleoperation_backend' / 'launch' / 'teleoperation_backend.launch.py'
     spec = importlib.util.spec_from_file_location('backend_launch', launch_file)
