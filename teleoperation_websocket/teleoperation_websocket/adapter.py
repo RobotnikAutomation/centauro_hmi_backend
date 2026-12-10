@@ -1,4 +1,5 @@
 import asyncio
+import math
 
 from .command import handle_command
 from .protocol import encode, message
@@ -8,7 +9,31 @@ from .transport import WebSocketTransport
 class WebSocketAdapter:
     """Expose a backend's command and state interfaces over WebSocket."""
 
-    def __init__(self, backend, host, port, ping_timeout_sec=1800.0):
+    def __init__(
+        self, backend, host, port, ping_timeout_sec=1800.0, *,
+        slowdown_threshold_deg=10.0, slowdown_speed_percentage=0.2, stop_threshold_deg=3.0,
+    ):
+        if not (
+            math.isfinite(slowdown_threshold_deg)
+            and math.isfinite(stop_threshold_deg)
+            and 0.0 <= stop_threshold_deg < slowdown_threshold_deg
+        ):
+            raise ValueError(
+                'Joint limit thresholds must be finite degrees with '
+                '0 <= joint_limits.stop_threshold_deg < joint_limits.slowdown_threshold_deg'
+            )
+        if not (
+            math.isfinite(slowdown_speed_percentage)
+            and 0.0 < slowdown_speed_percentage <= 1.0
+        ):
+            raise ValueError('joint_limits.slowdown_speed_percentage must be finite and in (0, 1]')
+        self.joint_limit_thresholds = {
+            'slowdown': {
+                'threshold_deg': slowdown_threshold_deg,
+                'speed_percentage': slowdown_speed_percentage,
+            },
+            'stop': {'threshold_deg': stop_threshold_deg},
+        }
         self.backend = backend
         self.transport = WebSocketTransport(
             host, port, self.command, self.connected, self.disconnected,
@@ -23,13 +48,20 @@ class WebSocketAdapter:
         backend.declare_parameter('websocket_host', '127.0.0.1')
         backend.declare_parameter('websocket_port', 8765)
         backend.declare_parameter('websocket_ping_timeout_sec', 1800.0)
-        backend.declare_parameter('webrtc.config_package', '')
-        backend.declare_parameter('webrtc.config_file', '')
+        backend.declare_parameter('joint_limits.slowdown_threshold_deg', 10.0)
+        backend.declare_parameter('joint_limits.slowdown_speed_percentage', 0.2)
+        backend.declare_parameter('joint_limits.stop_threshold_deg', 3.0)
         return cls(
             backend,
             str(backend.get_parameter('websocket_host').value),
             int(backend.get_parameter('websocket_port').value),
             ping_timeout_sec=float(backend.get_parameter('websocket_ping_timeout_sec').value),
+            slowdown_threshold_deg=float(
+                backend.get_parameter('joint_limits.slowdown_threshold_deg').value),
+            slowdown_speed_percentage=float(
+                backend.get_parameter('joint_limits.slowdown_speed_percentage').value),
+            stop_threshold_deg=float(
+                backend.get_parameter('joint_limits.stop_threshold_deg').value),
         )
 
     async def start(self):
@@ -58,6 +90,10 @@ class WebSocketAdapter:
         await handle_command(
             client, raw, source, self.backend.execute_command, self.transport,
             self.backend.inbound_stats, self.backend.publish_event,
+            query_results={
+                'joint_limits.slowdown.get': self.joint_limit_thresholds['slowdown'],
+                'joint_limits.stop.get': self.joint_limit_thresholds['stop'],
+            },
         )
 
     async def connected(self, client):
@@ -67,6 +103,9 @@ class WebSocketAdapter:
         )
         for kind, payload in self.backend.initial_messages():
             await self.transport.send_to_client(client, encode(message(kind, payload)))
+        await self.transport.send_to_client(
+            client, encode(message('joint_limit_thresholds', self.joint_limit_thresholds)),
+        )
 
     async def disconnected(self, client):
         self.backend.disconnect_owner(client)

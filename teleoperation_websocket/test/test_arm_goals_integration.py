@@ -7,7 +7,7 @@ import threading
 import time
 import uuid
 
-from manipulation_msgs.action import AbortArmTrajectories, MoveToNamedGoal
+from manipulation_msgs.action import AbortArmTrajectories, MoveToUniversalGoal
 from manipulation_msgs.msg import ArmTrajectoryPreview
 from manipulation_msgs.srv import ApproveArmTrajectory
 from moveit_msgs.msg import RobotTrajectory
@@ -42,7 +42,7 @@ class UniversalProvider:
             QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                        durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.server = ActionServer(
-            node, MoveToNamedGoal, prefix + '/move', execute_callback=self.execute,
+            node, MoveToUniversalGoal, prefix + '/move', execute_callback=self.execute,
             cancel_callback=self.cancel, callback_group=self.group)
         self.service = node.create_service(
             ApproveArmTrajectory, prefix + '/approve', self.approve,
@@ -88,14 +88,14 @@ class UniversalProvider:
             message.trajectory.trajectory_start.joint_state.position = [0.1]
         self.preview.publish(message)
         if state != 'FINISHED':
-            feedback = MoveToNamedGoal.Feedback()
+            feedback = MoveToUniversalGoal.Feedback()
             feedback.state = state
             handle.publish_feedback(feedback)
 
     def execute(self, handle):
         self.handle, self.goal = handle, handle.request
         self.plan_count += 1
-        result = MoveToNamedGoal.Result()
+        result = MoveToUniversalGoal.Result()
         self.publish_preview(handle, 'WAITING_FOR_APPROVAL')
         deadline = time.monotonic() + 10.0
         while not self.approved.is_set() and not handle.is_cancel_requested:

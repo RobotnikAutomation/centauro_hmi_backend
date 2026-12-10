@@ -3,7 +3,8 @@ import os
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, OpaqueFunction
+from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
@@ -15,11 +16,9 @@ def launch_websocket(context):
     websocket_config = LaunchConfiguration('websocket_config').perform(context)
     with open(backend_config, encoding='utf-8') as config_file:
         parameters = yaml.safe_load(config_file)['teleoperation_backend']['ros__parameters']
-    with open(websocket_config, encoding='utf-8') as config_file:
-        websocket_parameters = yaml.safe_load(config_file)['teleoperation_backend']['ros__parameters']
+    bringup_share = get_package_share_directory('centauro_kairos_bringup')
     camera_config = os.path.join(
-        get_package_share_directory(websocket_parameters['webrtc.config_package']),
-        websocket_parameters['webrtc.config_file'],
+        bringup_share, 'config', 'devices', 'sensors', 'webrtc', 'example.yaml',
     )
     backend = Node(
         package='teleoperation_websocket',
@@ -28,19 +27,19 @@ def launch_websocket(context):
         output='screen',
         parameters=[backend_config, websocket_config],
     )
-    webrtc = Node(
-        package='centauro_packages_kairos',
-        executable='webrtc_video_stream_node.py',
-        name='webrtc_video_stream_node',
-        output='screen',
-        parameters=[{
+    webrtc = GroupAction([IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(os.path.join(
+            bringup_share,
+            'launch', 'devices', 'sensors', 'camera', 'webrtc_video_stream.launch.py',
+        )),
+        launch_arguments={
             'config_file': camera_config,
             'host': '127.0.0.1',
-            'port': 8081,
-            'enable_audio': False,
+            'port': '8081',
+            'enable_audio': 'false',
             'video_codec': 'VP8',
-        }],
-    )
+        }.items(),
+    )], scoped=True)
     return [webrtc, *backend_actions(backend, parameters)]
 
 

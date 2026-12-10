@@ -11,7 +11,7 @@ from typing import Any, Callable
 import uuid
 
 from action_msgs.msg import GoalStatus
-from manipulation_msgs.action import AbortArmTrajectories, MoveToNamedGoal
+from manipulation_msgs.action import AbortArmTrajectories, MoveToUniversalGoal
 from manipulation_msgs.msg import ArmTrajectoryPreview
 from manipulation_msgs.srv import ApproveArmTrajectory
 from rclpy.action import ActionClient
@@ -25,7 +25,7 @@ from unique_identifier_msgs.msg import UUID
 
 
 PARAMETER_DEFAULTS = {
-    'move_action_name': '/robot/arm/move_arm_universal_interface/move_to_named_goal',
+    'move_action_name': '/robot/arm/move_arm_universal_interface/move_to_universal_goal',
     'approve_service_name': '/robot/arm/move_arm_universal_interface/approve_plan',
     'preview_topic_name': '/robot/arm/move_arm_universal_interface/planned_trajectory',
     'abort_action_name': '/robot/arm/manipulation_handle/abort_arm_trajectories',
@@ -77,9 +77,9 @@ def resolve_route(payload: dict[str, Any]) -> tuple[str, str]:
 
 
 def build_goal(name: str, payload: dict[str, Any], velocity: float,
-               acceleration: float) -> MoveToNamedGoal.Goal:
+               acceleration: float) -> MoveToUniversalGoal.Goal:
     """Validate one explicit target format without doing pose lookup or IK."""
-    goal = MoveToNamedGoal.Goal()
+    goal = MoveToUniversalGoal.Goal()
     goal.planner_type, goal.execution_type = resolve_route(payload)
     goal.require_execution_approval = True
     goal.pose_type = GOAL_TYPES[name]
@@ -157,7 +157,7 @@ class ArmOperation:
     operation_id: str
     trajectory_id: str
     request_id: Any
-    goal: MoveToNamedGoal.Goal
+    goal: MoveToUniversalGoal.Goal
     deadline: float
     handle: ClientGoalHandle | None = None
     state: str = 'SUBMITTING'
@@ -234,7 +234,7 @@ class ArmGoalsBridge:
         self._heartbeats: dict[object, TrajectoryHeartbeat] = {}
         self._deadman_status = self._deadman_payload(None, False, 'inactive', False)
         self._action = action_client if action_client is not None else ActionClient(
-            node, MoveToNamedGoal, config['move_action_name'])
+            node, MoveToUniversalGoal, config['move_action_name'])
         self._approve = approve_client if approve_client is not None else node.create_client(
             ApproveArmTrajectory, config['approve_service_name'])
         self._abort = abort_client if abort_client is not None else ActionClient(

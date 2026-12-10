@@ -126,9 +126,9 @@ the reference frame; TF lookup timeout does not enforce transform freshness.
 
 ### Approved arm goals
 
-All goal formats use `manipulation_msgs/action/MoveToNamedGoal` at
+All goal formats use `manipulation_msgs/action/MoveToUniversalGoal` at
 `arm_goals.move_action_name`, default
-`/robot/arm/move_arm_universal_interface/move_to_named_goal`.
+`/robot/arm/move_arm_universal_interface/move_to_universal_goal`.
 
 | Command | Target fields |
 | --- | --- |

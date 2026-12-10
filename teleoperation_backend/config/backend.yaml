@@ -40,7 +40,7 @@ teleoperation_backend:
     pose_saving.list_service_name: /robot/pose_saver/list_poses_names
     pose_saving.get_service_name: /robot/pose_saver/get_pose
     pose_saving.remove_service_name: /robot/pose_saver/remove_pose
-    arm_goals.move_action_name: /robot/arm/move_arm_universal_interface/move_to_named_goal
+    arm_goals.move_action_name: /robot/arm/move_arm_universal_interface/move_to_universal_goal
     arm_goals.approve_service_name: /robot/arm/move_arm_universal_interface/approve_plan
     arm_goals.preview_topic_name: /robot/arm/move_arm_universal_interface/planned_trajectory
     arm_goals.abort_action_name: /robot/arm/manipulation_handle/abort_arm_trajectories

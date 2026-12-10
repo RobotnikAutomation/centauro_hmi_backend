@@ -12,6 +12,7 @@
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>centauro_kairos_bringup</exec_depend>
   <exec_depend>webrtc_video_stream</exec_depend>
   <exec_depend>python3-websockets</exec_depend>
   <test_depend>python3-pytest</test_depend>

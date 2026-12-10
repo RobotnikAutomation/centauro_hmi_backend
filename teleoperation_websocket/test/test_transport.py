@@ -16,8 +16,9 @@ def test_adapter_uses_node_parameter_overrides():
         'websocket_host': '0.0.0.0',
         'websocket_port': 9000,
         'websocket_ping_timeout_sec': 45.0,
-        'webrtc.config_package': '',
-        'webrtc.config_file': '',
+        'joint_limits.slowdown_threshold_deg': 12.0,
+        'joint_limits.slowdown_speed_percentage': 0.35,
+        'joint_limits.stop_threshold_deg': 4.0,
     }
     node = Mock()
     node.get_parameter.side_effect = lambda name: SimpleNamespace(value=parameters[name])
@@ -27,7 +28,77 @@ def test_adapter_uses_node_parameter_overrides():
     assert adapter.transport.host == '0.0.0.0'
     assert adapter.transport.port == 9000
     assert adapter.transport.ping_timeout_sec == 45.0
+    assert adapter.joint_limit_thresholds == {
+        'slowdown': {'threshold_deg': 12.0, 'speed_percentage': 0.35},
+        'stop': {'threshold_deg': 4.0},
+    }
     assert [call.args[0] for call in node.declare_parameter.call_args_list] == list(parameters)
+
+
+@pytest.mark.parametrize('overrides, expected', [
+    ({}, {
+        'slowdown': {'threshold_deg': 10.0, 'speed_percentage': 0.2},
+        'stop': {'threshold_deg': 3.0},
+    }),
+    ({
+        'slowdown_threshold_deg': 15.0, 'slowdown_speed_percentage': 0.4,
+        'stop_threshold_deg': 2.0,
+    }, {
+        'slowdown': {'threshold_deg': 15.0, 'speed_percentage': 0.4},
+        'stop': {'threshold_deg': 2.0},
+    }),
+])
+def test_joint_limit_settings_on_connection_and_query(overrides, expected):
+    backend = Mock()
+    backend.initial_messages.return_value = [('status', {'ready': True})]
+    backend.execute_command = AsyncMock()
+    adapter = WebSocketAdapter(backend, '127.0.0.1', 0, **overrides)
+    adapter.transport.send_to_client = AsyncMock()
+    client = Mock()
+
+    async def check():
+        await adapter.connected(client)
+        initial = [
+            json.loads(call.args[1])
+            for call in adapter.transport.send_to_client.await_args_list
+        ]
+        assert initial[0]['type'] == 'status'
+        assert initial[1]['type'] == 'joint_limit_thresholds'
+        assert initial[1]['payload'] == expected
+        for kind in ('slowdown', 'stop'):
+            name = f'joint_limits.{kind}.get'
+            await adapter.command(client, json.dumps({
+                'request_id': kind, 'payload': {'name': name},
+            }))
+            response = json.loads(adapter.transport.send_to_client.await_args.args[1])
+            assert response['type'] == 'ack'
+            assert response['request_id'] == kind
+            assert response['payload'] == {
+                'name': name, 'accepted': True, 'result': expected[kind],
+            }
+        backend.execute_command.assert_not_awaited()
+        assert backend.inbound_stats.record.call_count == 2
+        backend.publish_event.assert_not_called()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize('overrides', [
+    {'slowdown_threshold_deg': float('nan')},
+    {'slowdown_threshold_deg': float('inf')},
+    {'stop_threshold_deg': -1.0},
+    {'stop_threshold_deg': 10.0},
+    {'stop_threshold_deg': 11.0},
+    {'stop_threshold_deg': float('nan')},
+    {'slowdown_speed_percentage': 0.0},
+    {'slowdown_speed_percentage': -0.2},
+    {'slowdown_speed_percentage': 20.0},
+    {'slowdown_speed_percentage': float('nan')},
+    {'slowdown_speed_percentage': float('inf')},
+])
+def test_invalid_joint_limit_settings_fail_before_opening_transport(overrides):
+    with pytest.raises(ValueError, match='joint_limits'):
+        WebSocketAdapter(Mock(), '127.0.0.1', 0, **overrides)
 
 
 def test_adapter_publishes_event_envelope_without_changing_it():

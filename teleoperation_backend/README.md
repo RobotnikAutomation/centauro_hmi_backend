@@ -49,7 +49,7 @@ home setting and the ambiguous `arm.plan_to_pose` command remain unsupported.
 ## Approved arm movement
 
 The `arm_goals` bridge forwards named, joint, quaternion, RPY and XYZ Euler
-targets to `MoveToNamedGoal`. Named requests need only `pose_name`: the universal
+targets to `MoveToUniversalGoal`. Named requests need only `pose_name`: the universal
 interface reads stored joints, plans in ROS joint space, and executes through
 ROS controllers. Optional `planner_type` and `execution_type` default to `ROS`;
 other routes are explicitly rejected until their upstream approval support is
@@ -100,7 +100,7 @@ watchdogs for those failures.
 
 | Parameter | Default |
 | --- | --- |
-| `arm_goals.move_action_name` | `/robot/arm/move_arm_universal_interface/move_to_named_goal` |
+| `arm_goals.move_action_name` | `/robot/arm/move_arm_universal_interface/move_to_universal_goal` |
 | `arm_goals.approve_service_name` | `/robot/arm/move_arm_universal_interface/approve_plan` |
 | `arm_goals.preview_topic_name` | `/robot/arm/move_arm_universal_interface/planned_trajectory` |
 | `arm_goals.abort_action_name` | `/robot/arm/manipulation_handle/abort_arm_trajectories` |

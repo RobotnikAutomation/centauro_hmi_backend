@@ -14,7 +14,10 @@ PERIODIC_COMMANDS = {
 }
 
 
-async def handle_command(client, raw, source, execute, transport, stats, publish_event):
+async def handle_command(
+    client, raw, source, execute, transport, stats, publish_event, *,
+    query_results: dict[str, dict] | None = None,
+):
     """Translate a JSON command into a backend call and send its responses."""
     name = None
     payload = None
@@ -31,8 +34,11 @@ async def handle_command(client, raw, source, execute, transport, stats, publish
         if not isinstance(name, str) or not name:
             name = None
             raise ValueError('payload.name es obligatorio')
-        outcome = await execute(name, payload, data.get('request_id'), client)
-        result = outcome.result
+        if query_results is not None and name in query_results:
+            result = {'accepted': True, 'result': query_results[name]}
+        else:
+            outcome = await execute(name, payload, data.get('request_id'), client)
+            result = outcome.result
         response = None
         if name not in PERIODIC_COMMANDS:
             ack_payload = {'name': name, 'accepted': result['accepted']}

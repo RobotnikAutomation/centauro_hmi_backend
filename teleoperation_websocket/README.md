@@ -13,11 +13,13 @@ ros2 launch teleoperation_websocket teleoperation_websocket.launch.py
 
 This starts the ROS backend, IK and TF support nodes, and a WebRTC video
 streamer in addition to the WebSocket server. Do not start it alongside the
-ROS-only backend launch. The launch accepts `backend_config` and
-`websocket_config` paths. In `config/websocket.yaml`, `webrtc.config_package`
-and `webrtc.config_file` select the WebRTC configuration relative to a package
-share directory. The bundled configuration defaults to the real front-camera
-topic; it can also receive a standalone mock replay on that topic.
+ROS-only backend launch. The streamer is started through
+`centauro_kairos_bringup`'s `webrtc_video_stream.launch.py`, with host
+`127.0.0.1`, port `8081`, audio disabled, and codec `VP8`. The launch accepts
+`backend_config` and `websocket_config` paths. The WebRTC configuration is
+`config/devices/sensors/webrtc/example.yaml` in the `centauro_kairos_bringup`
+package. It uses the real front-camera topic; it can also receive a standalone
+mock replay on that topic.
 
 The supplied WebSocket configuration listens on all addresses at port 8765
 with a 1800-second ping timeout. It has no built-in authentication or TLS.

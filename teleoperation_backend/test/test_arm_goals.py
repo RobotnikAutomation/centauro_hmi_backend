@@ -5,6 +5,7 @@ from unittest.mock import Mock
 import uuid
 
 from action_msgs.msg import GoalInfo, GoalStatus
+from manipulation_msgs.action import MoveToUniversalGoal
 from manipulation_msgs.msg import ArmTrajectoryPreview
 from moveit_msgs.msg import RobotTrajectory
 import pytest
@@ -92,6 +93,7 @@ def preview(bridge, ids, state='WAITING_FOR_APPROVAL'):
 @pytest.mark.parametrize('name', ['arm.plan_to_named_pose', 'poses.execute'])
 def test_named_pose_only_uses_stored_joints_and_ros_approval(name):
     goal = build_goal(name, {'pose_name': 'home'}, 0.2, 0.3)
+    assert isinstance(goal, MoveToUniversalGoal.Goal)
     assert goal.goal_pose_name == 'home'
     assert goal.pose_type == 'JOINTS'
     assert goal.planner_type == goal.execution_type == 'ROS'
@@ -119,6 +121,7 @@ def test_named_pose_only_uses_stored_joints_and_ros_approval(name):
 ])
 def test_explicit_numeric_formats_preserve_values_and_joint_order(name, payload, field, expected):
     goal = build_goal(name, payload, 0.2, 0.2)
+    assert isinstance(goal, MoveToUniversalGoal.Goal)
     target = getattr(goal.goal, field)
     if field == 'joints_goal':
         assert list(target.position) == expected
