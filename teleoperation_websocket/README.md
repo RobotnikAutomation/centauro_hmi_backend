@@ -46,6 +46,14 @@ reconnecting WebSocket, and never automatically resumes motion.
 See the [availability contract](../teleoperation_backend/docs/WEBSOCKET_PROTOCOL.md#arm-provider-availability)
 and [backend readiness details](../teleoperation_backend/README.md).
 
+`dependency_availability` supplies connection-time and change notifications for
+IK, TF observation, the individual pose services, and configured camera, scan,
+point-cloud, joint-state and battery streams. Sensor receipt freshness defaults
+to 5 seconds and is configured by `sensor_freshness_timeout_sec` in the backend
+YAML. Existing sensor data is not suppressed when stale; clients must consult
+the status. ROS image freshness does not confirm WebRTC health. See the
+[schema and timeout semantics](../teleoperation_backend/docs/WEBSOCKET_PROTOCOL.md#other-dependency-availability).
+
 ## Joint limit thresholds
 
 The adapter exposes read-only HMI settings loaded at startup from ROS 2

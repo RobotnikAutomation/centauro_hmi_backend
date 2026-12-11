@@ -15,6 +15,7 @@ from rclpy.qos import ReliabilityPolicy
 from sensor_msgs.msg import Image
 
 from teleoperation_backend.camera import FRONT_CAMERA_TOPIC, ImageStreamBridge
+from teleoperation_backend.sensor_availability import SensorAvailability
 from teleoperation_backend.teleoperation_backend import TeleoperationBackend
 from teleoperation_websocket.adapter import WebSocketAdapter
 
@@ -76,6 +77,17 @@ def test_camera_only_keeps_latest_frame():
     assert frames[0]['sequence'] == 100
     assert frames[0]['timestamp']['sec'] == 99
     assert bridge.snapshot() == []
+
+
+def test_each_camera_updates_its_own_freshness():
+    node = Mock()
+    monitor = SensorAvailability(5.0)
+    ImageStreamBridge(node, ['front=/front', 'wrist=/wrist'], monitor)
+    node.create_subscription.call_args_list[0].args[2](image())
+    sensors = monitor.snapshot()
+    assert sensors['camera.front']['available']
+    assert not sensors['camera.wrist']['available']
+    assert sensors['camera.front']['topic'] == '/front'
 
 
 def test_webrtc_source_matches_front_camera_topic():

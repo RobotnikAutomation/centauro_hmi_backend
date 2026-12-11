@@ -13,6 +13,7 @@ from sensor_msgs.msg import LaserScan, PointCloud2, PointField
 import websockets
 
 from teleoperation_backend.teleoperation_backend import TeleoperationBackend
+from teleoperation_backend.sensor_availability import SensorAvailability
 from teleoperation_backend.point_cloud import (
     LivePointCloudBridge, point_cloud_payload, scan_to_point_cloud,
 )
@@ -104,6 +105,17 @@ def test_live_sources_can_be_disabled():
     node = Mock()
     assert LivePointCloudBridge(node, '', '').snapshot() == []
     node.create_subscription.assert_not_called()
+
+
+def test_scan_and_pointcloud_freshness_are_independent():
+    node = Mock()
+    monitor = SensorAvailability(5.0)
+    LivePointCloudBridge(node, '/scan', '/points', monitor)
+    node.create_subscription.call_args_list[0].args[2](scan())
+    assert monitor.snapshot()['scans']['available']
+    assert not monitor.snapshot()['pointcloud']['available']
+    node.create_subscription.call_args_list[1].args[2](cloud())
+    assert monitor.snapshot()['pointcloud']['available']
 
 
 def test_live_sources_reach_websocket_clients(monkeypatch):

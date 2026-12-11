@@ -41,8 +41,11 @@ class RobotnikTeleoperationRobot:
     def __init__(self, node, command_timeout_sec, joint_states_topic,
                  teleoperation_node_name="/robot/arm_teleoperation_node", parameter_client=None,
                  base_cmd_vel_topic="/robot/pad_teleop/cmd_vel", base_max_linear_speed=1.0,
-                 base_max_angular_speed=1.5):
+                 base_max_angular_speed=1.5, sensor_availability=None):
         self.node = node
+        self._sensor_availability = sensor_availability
+        if sensor_availability is not None:
+            sensor_availability.register('joint_states', joint_states_topic)
         self.command_timeout_sec = command_timeout_sec
         self.base_max_linear_speed = float(base_max_linear_speed)
         self.base_max_angular_speed = float(base_max_angular_speed)
@@ -462,6 +465,8 @@ class RobotnikTeleoperationRobot:
             self._positions = [robot_positions[index] for index in JOINT_ORDER]
             self._velocities = [robot_velocities[index] for index in JOINT_ORDER]
             self._feedback_available = True
+        if self._sensor_availability is not None:
+            self._sensor_availability.received('joint_states')
 
     def _teleoperation_mode_state_callback(self, msg):
         mode = TELEOPERATION_MODE_NAMES.get(msg.data)

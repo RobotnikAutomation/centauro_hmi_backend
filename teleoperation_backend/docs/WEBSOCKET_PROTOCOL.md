@@ -84,6 +84,62 @@ heartbeats are not gated by universal-action availability: a stop/recovery
 attempt must remain possible even if that interface is down. These commands
 still report their own dependency failures and supervision requirements.
 
+## Other dependency availability
+
+The backend sends `dependency_availability` to every WebSocket connection and
+broadcasts a new snapshot when any monitored value changes. The same event is
+published to `/centauro/hmi/events`. It checks every 0.5 seconds using steady
+time, independently of ROS simulation time. Example (envelope timestamp and
+request ID omitted):
+
+```json
+{
+  "type": "dependency_availability",
+  "payload": {
+    "ik": {"available": false, "error": {"code": "ik_unavailable", "message": "IK action server is unavailable: /robot/follow_tcp_target"}},
+    "tf": {"available": true, "error": null},
+    "pose_services": {
+      "save": {"available": false, "error": {"code": "pose_saving_unavailable", "message": "Pose save service is unavailable: /robot/arm/database_pose_manager/save_arm_pose"}},
+      "list": {"available": true, "error": null},
+      "get": {"available": true, "error": null},
+      "remove": {"available": true, "error": null}
+    },
+    "sensors": {
+      "camera.front_camera": {"topic": "/robot/front_rgbd_camera/color/image_raw", "available": false, "error": {"code": "sensor_unavailable", "message": "camera.front_camera (/robot/front_rgbd_camera/color/image_raw): no message received"}},
+      "scans": {"topic": "/robot/laser/filtered_scan", "available": true, "error": null},
+      "pointcloud": {"topic": "/robot/top_3d_laser/points", "available": true, "error": null},
+      "joint_states": {"topic": "/robot/joint_states", "available": true, "error": null},
+      "battery": {"topic": "/robot/battery_estimator/data", "available": true, "error": null}
+    }
+  }
+}
+```
+
+`ik` and `tf` reflect action-server discovery; pose save/list/get/remove
+reflect their corresponding service discovery individually. Discovery does not
+guarantee that a server is healthy or a request will succeed. Commands retain
+their existing per-request errors and timeout behavior; cancel, stop and
+recovery operations are not gated by this notification. An IK server loss clears
+the active/pending IK session and attempts cancellation; a later target starts a
+new session after the server recovers. No motion is automatically resumed.
+
+Each configured image stream has its own `camera.<stream_id>` entry. Disabled
+scan or point-cloud topics are omitted. Availability becomes true only after a
+message is received and becomes false when no new message arrives within
+`sensor_freshness_timeout_sec` (default **5.0 seconds**, positive and finite).
+Receipt time is monotonic, not the ROS message timestamp. Joint-state freshness
+requires a message containing all six expected arm joints. Configuration is
+loaded from `teleoperation_backend/config/backend.yaml`; restart to apply changes.
+Choose a timeout larger than the expected interval of the slowest monitored
+stream, especially the battery. Delayed change notifications can take up to one
+poll interval plus executor scheduling time.
+
+Freshness is informational: existing sensor delivery and cached values are
+unchanged, so clients must consult this status before relying on them. The
+latched robot-status and constraints topics are not freshness-monitored.
+Camera status reflects receipt of ROS images, not WebRTC server health or
+successful video delivery.
+
 ## Joint limit threshold settings
 
 The WebSocket adapter sends the following read-only settings to every newly

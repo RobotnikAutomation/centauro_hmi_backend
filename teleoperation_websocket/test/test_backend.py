@@ -14,6 +14,9 @@ import pytest
 import rclpy
 import websockets
 import yaml
+from rclpy.executors import SingleThreadedExecutor
+from sensor_msgs.msg import Image
+from manipulation_msgs.srv import SavePose
 
 from teleoperation_backend.teleoperation_backend import TeleoperationBackend
 from teleoperation_backend.pose_saving import PoseSavingBridge
@@ -66,6 +69,14 @@ def make_backend():
     backend._last_real_robot_status = None
     backend.tf_frames = Mock()
     backend.tf_observation = Mock()
+    backend.tf_observation.availability.return_value = {'available': True, 'error': None}
+    backend.ik_bridge = Mock()
+    backend.ik_bridge.availability.return_value = {'available': True, 'error': None}
+    backend.pose_saving = Mock()
+    backend.pose_saving.availability.return_value = {}
+    backend.sensor_availability = Mock()
+    backend.sensor_availability.snapshot.return_value = {}
+    backend._last_dependency_availability = None
     backend.arm_goals = Mock()
     backend.arm_goals.availability.return_value = {
         'available': True, 'planning_available': True, 'execution_available': True, 'error': None,
@@ -110,7 +121,7 @@ def test_backend_reads_resource_locations_from_ros_parameters(tmp_path, monkeypa
     for name in ('LivePointCloudBridge', 'RealStatusBridge', 'PoseSavingBridge',
                  'TfFramesBridge', 'TfObservationBridge', 'CartesianIkBridge', 'ArmGoalsBridge'):
         if name == 'RealStatusBridge':
-            monkeypatch.setattr(backend_module.RealStatusBridge, '__init__', lambda *args: None)
+            monkeypatch.setattr(backend_module.RealStatusBridge, '__init__', lambda *args, **kwargs: None)
         else:
             monkeypatch.setattr(backend_module, name, Mock())
 
@@ -166,6 +177,17 @@ def test_full_backend_websocket_starts_without_arm_providers(tmp_path, monkeypat
         'robot.base_cmd_vel_topic': prefix + '/base_cmd_vel',
         'robot.joint_states_topic': prefix + '/joint_states',
         'robot.description_topic': prefix + '/robot_description',
+        'robot.image_streams': ['front_camera=' + prefix + '/image'],
+        'robot.scans_topic': prefix + '/scans',
+        'robot.pointcloud_topic': prefix + '/pointcloud',
+        'robot.battery_topic': prefix + '/battery',
+        'ik.namespace': prefix.strip('/'),
+        'tf.action_name': prefix + '/observe_transform',
+        'pose_saving.service_name': prefix + '/pose_save',
+        'pose_saving.list_service_name': prefix + '/pose_list',
+        'pose_saving.get_service_name': prefix + '/pose_get',
+        'pose_saving.remove_service_name': prefix + '/pose_remove',
+        'sensor_freshness_timeout_sec': 0.4,
         'arm_goals.move_action_name': prefix + '/move',
         'arm_goals.approve_service_name': prefix + '/approve',
         'arm_goals.abort_action_name': prefix + '/abort',
@@ -176,8 +198,11 @@ def test_full_backend_websocket_starts_without_arm_providers(tmp_path, monkeypat
     monkeypatch.setattr(backend_module, 'get_package_share_directory', lambda _: str(tmp_path))
     rclpy.init(args=['--ros-args', '--params-file', str(config)])
     backend = None
+    executor = None
+    executor_thread = None
 
     async def check():
+        image_publisher = backend.create_publisher(Image, prefix + '/image', 10)
         adapter = WebSocketAdapter(backend, '127.0.0.1', 0)
         try:
             await adapter.start()
@@ -189,6 +214,13 @@ def test_full_backend_websocket_starts_without_arm_providers(tmp_path, monkeypat
                     initial[reply['type']] = reply['payload']
                 assert not initial['teleoperation_status']['available']
                 assert not initial['arm_availability']['available']
+                dependencies = initial['dependency_availability']
+                assert set(dependencies['pose_services']) == {'save', 'list', 'get', 'remove'}
+                assert not dependencies['pose_services']['save']['available']
+                assert set(dependencies['sensors']) == {
+                    'battery', 'joint_states', 'scans', 'pointcloud', 'camera.front_camera',
+                }
+                assert all(not status['available'] for status in dependencies['sensors'].values())
                 for name, fields, error_code in [
                     ('teleoperation.enable', {}, 'teleoperation_unavailable'),
                     ('arm.plan_to_named_pose', {'pose_name': 'home'}, 'arm_action_unavailable'),
@@ -204,13 +236,69 @@ def test_full_backend_websocket_starts_without_arm_providers(tmp_path, monkeypat
                     assert reply['payload']['accepted'] is (error_code is None)
                     if error_code is not None:
                         assert reply['payload']['error']['code'] == error_code
+
+                async def publish_images():
+                    while True:
+                        image_publisher.publish(Image())
+                        await asyncio.sleep(0.1)
+
+                async def wait_for_camera(available):
+                    while True:
+                        event = json.loads(await asyncio.wait_for(client.recv(), 3.0))
+                        if event['type'] == 'dependency_availability':
+                            camera = event['payload']['sensors']['camera.front_camera']
+                            if camera['available'] == available:
+                                return camera
+
+                publisher_task = asyncio.create_task(publish_images())
+                try:
+                    assert (await asyncio.wait_for(wait_for_camera(True), 5.0))['error'] is None
+                finally:
+                    publisher_task.cancel()
+                    await asyncio.gather(publisher_task, return_exceptions=True)
+                stale = await asyncio.wait_for(wait_for_camera(False), 5.0)
+                assert stale['error']['code'] == 'sensor_unavailable'
+                assert stale['error']['message'].endswith('message stream is stale')
+                publisher_task = asyncio.create_task(publish_images())
+                try:
+                    recovered = await asyncio.wait_for(wait_for_camera(True), 5.0)
+                    assert recovered['error'] is None
+                finally:
+                    publisher_task.cancel()
+                    await asyncio.gather(publisher_task, return_exceptions=True)
+
+                async def wait_for_pose_save(available):
+                    while True:
+                        event = json.loads(await asyncio.wait_for(client.recv(), 3.0))
+                        if event['type'] == 'dependency_availability':
+                            save = event['payload']['pose_services']['save']
+                            if save['available'] == available:
+                                return save
+
+                service = backend.create_service(
+                    SavePose, prefix + '/pose_save', lambda request, response: response,
+                )
+                try:
+                    assert (await asyncio.wait_for(wait_for_pose_save(True), 5.0))['error'] is None
+                finally:
+                    backend.destroy_service(service)
+                unavailable = await asyncio.wait_for(wait_for_pose_save(False), 5.0)
+                assert unavailable['error']['code'] == 'pose_saving_unavailable'
         finally:
             await adapter.stop()
 
     try:
         backend = TeleoperationBackend()
+        executor = SingleThreadedExecutor()
+        executor.add_node(backend)
+        executor_thread = threading.Thread(target=executor.spin)
+        executor_thread.start()
         asyncio.run(check())
     finally:
+        if executor is not None:
+            executor.shutdown()
+        if executor_thread is not None:
+            executor_thread.join(timeout=3.0)
         if backend is not None:
             backend.destroy_node()
         rclpy.shutdown()
@@ -273,7 +361,6 @@ def test_websocket_connects_with_dependency_errors_and_keeps_unrelated_endpoints
         'execution_available': False, 'error': arm_error,
     }
     backend.tf_observation.command.return_value = {'accepted': True}
-    backend.ik_bridge = Mock()
     client = FakeWebSocket()
     asyncio.run(backend.adapter.connected(client))
     initial = {message['type']: message['payload']
@@ -347,6 +434,23 @@ def test_dependency_status_changes_are_broadcast_with_errors_and_recovery():
     assert [payload for kind, payload in backend.events if kind == 'arm_availability'] == [
         ready, unavailable, ready,
     ]
+
+
+def test_dependency_status_broadcasts_only_changes():
+    backend = make_backend()
+    initial = backend.dependency_availability()
+    backend._publish_dependency_availability()
+    backend._publish_dependency_availability()
+    error = {'code': 'tf_unavailable', 'message': 'TF action unavailable'}
+    backend.tf_observation.availability.return_value = {'available': False, 'error': error}
+    backend._publish_dependency_availability()
+    backend.tf_observation.availability.return_value = {'available': True, 'error': None}
+    backend._publish_dependency_availability()
+    statuses = [payload for kind, payload in backend.events if kind == 'dependency_availability']
+    assert statuses[0] == initial
+    assert statuses[1]['tf'] == {'available': False, 'error': error}
+    assert statuses[2] == initial
+    assert len(statuses) == 3
 
 
 def test_decoded_model_download_returns_chunks_to_adapter():
@@ -431,6 +535,11 @@ def test_initial_messages_do_not_require_transport():
         ('teleoperation_status', {'available': True, 'error': None}),
         ('arm_availability', {
             'available': True, 'planning_available': True, 'execution_available': True, 'error': None,
+        }),
+        ('dependency_availability', {
+            'ik': {'available': True, 'error': None},
+            'tf': {'available': True, 'error': None},
+            'pose_services': {}, 'sensors': {},
         }),
     ]
 
@@ -557,6 +666,20 @@ def make_pose_listing_bridge():
     assert node.create_client.call_args_list[1].args[1] == '/custom/list_poses'
     list_client.call_async.assert_not_called()
     return bridge, list_client, future, events
+
+
+def test_pose_services_report_independent_availability_and_recovery():
+    bridge, list_client, _, _ = make_pose_listing_bridge()
+    for client in (bridge._client, list_client, bridge._get_client, bridge._remove_client):
+        client.service_is_ready.return_value = True
+    list_client.service_is_ready.return_value = False
+    status = bridge.availability()
+    assert status['list']['error']['code'] == 'pose_listing_unavailable'
+    assert '/custom/list_poses' in status['list']['error']['message']
+    assert all(status[name]['available'] for name in ('save', 'get', 'remove'))
+    assert bridge.list_poses()['error']['code'] == status['list']['error']['code']
+    list_client.service_is_ready.return_value = True
+    assert bridge.availability()['list'] == {'available': True, 'error': None}
 
 
 @pytest.mark.parametrize('names', [[], ['home', 'inspection']])

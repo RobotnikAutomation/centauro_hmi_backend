@@ -46,6 +46,22 @@ abort, explicit resume and trajectory heartbeats remain registered independently
 of the universal interface so stop/recovery attempts are never gated by it.
 See the [WebSocket availability contract](docs/WEBSOCKET_PROTOCOL.md#arm-provider-availability).
 
+`dependency_availability` additionally reports IK and TF action discovery, each
+pose save/list/get/remove service, and freshness for each configured camera,
+scans, point cloud, joint states, and battery. It is sent on WebSocket connection
+and published on `/centauro/hmi/events` when its snapshot changes. Availability
+is rechecked every 0.5 seconds using steady time; unavailable services retain
+their normal command errors. Stop and recovery remain independent.
+
+`sensor_freshness_timeout_sec` in `config/backend.yaml` defaults to **5.0**
+seconds and must be positive and finite. Each sensor becomes unavailable until
+its first message and again if receipt stops for longer than the timeout; the
+receipt clock is monotonic. Adjust the parameter to match the slowest monitored
+sensor and restart the node. Status is informational: cached sensor data and
+existing delivery are unchanged. Latched status and constraints are not monitored;
+camera freshness does not verify the WebRTC server. See the
+[message schema and examples](docs/WEBSOCKET_PROTOCOL.md#other-dependency-availability).
+
 The backend subscribes to the same configured interfaces regardless of their
 provider. Important defaults include `/robot/joint_states`,
 `/robot/robot_description`, `/robot/front_rgbd_camera/color/image_raw`,

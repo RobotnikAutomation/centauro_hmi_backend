@@ -13,6 +13,7 @@ from ament_index_python.packages import get_package_share_directory
 
 import rclpy
 from rcl_interfaces.msg import ParameterDescriptor
+from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from sensor_msgs.msg import JointState
@@ -30,6 +31,7 @@ from .tf_observation import TfObservationBridge
 from .pose_saving import PoseSavingBridge
 from .arm_goals import ArmGoalsBridge, COMMANDS as ARM_COMMANDS, PARAMETER_DEFAULTS as ARM_DEFAULTS
 from .point_cloud import DEFAULT_SCANS_TOPIC, DEFAULT_POINTCLOUD_TOPIC, LivePointCloudBridge
+from .sensor_availability import SensorAvailability
 
 @dataclass
 class CommandOutcome:
@@ -44,6 +46,7 @@ class TeleoperationBackend(Node):
         self.declare_parameter('telemetry_hz', 20.0)
         self.declare_parameter('base_cmd_vel_hz', 100.0)
         self.declare_parameter('command_timeout_sec', 0.5)
+        self.declare_parameter('sensor_freshness_timeout_sec', 5.0)
         self.declare_parameter('robot.joint_states_topic', '/robot/joint_states')
         self.declare_parameter('robot.description_topic', ROBOT_DESCRIPTION_TOPIC)
         self.declare_parameter('robot.base_cmd_vel_topic', '/robot/pad_teleop/cmd_vel')
@@ -99,6 +102,9 @@ class TeleoperationBackend(Node):
         if (isinstance(command_timeout_sec, bool) or not math.isfinite(command_timeout_sec)
                 or command_timeout_sec <= 0.0):
             raise ValueError('command_timeout_sec must be finite and greater than zero')
+        self.sensor_availability = SensorAvailability(
+            self.get_parameter('sensor_freshness_timeout_sec').value,
+        )
         base_max_linear_speed, base_max_angular_speed = load_pad_speed_limits(
             self.get_parameter('robot.pad_model').value,
             self.get_parameter('robot.pad_config_package').value,
@@ -112,11 +118,13 @@ class TeleoperationBackend(Node):
             base_cmd_vel_topic=str(self.get_parameter('robot.base_cmd_vel_topic').value),
             base_max_linear_speed=base_max_linear_speed,
             base_max_angular_speed=base_max_angular_speed,
+            sensor_availability=self.sensor_availability,
         )
         self.live_point_cloud = LivePointCloudBridge(
             self,
             str(self.get_parameter('robot.scans_topic').value),
             str(self.get_parameter('robot.pointcloud_topic').value),
+            sensor_availability=self.sensor_availability,
         )
         status_parameter_names = [parameter_name for _, _, parameter_name in RealStatusBridge.STATUS_TOPICS]
         self.real_status = RealStatusBridge(
@@ -127,6 +135,7 @@ class TeleoperationBackend(Node):
                 parameter_name: str(self.get_parameter(parameter_name).value)
                 for parameter_name in status_parameter_names
             },
+            sensor_availability=self.sensor_availability,
         )
         self.lock = threading.Lock()
         self.robot_model = None
@@ -151,6 +160,7 @@ class TeleoperationBackend(Node):
         self._event_listeners_lock = threading.Lock()
         self._last_teleoperation_status = None
         self._last_arm_availability = None
+        self._last_dependency_availability = None
         self._last_real_robot_status = None
         self._last_real_constraints = None
         self.tf_frames = TfFramesBridge(self)
@@ -187,6 +197,8 @@ class TeleoperationBackend(Node):
             tcp_frame=str(self.get_parameter('ik.tcp_frame').value),
         )
         self._shutting_down = False
+        self._availability_clock = Clock(clock_type=ClockType.STEADY_TIME)
+        self.create_timer(0.5, self._publish_dependency_availability, clock=self._availability_clock)
         hz = float(self.get_parameter('telemetry_hz').value)
         if not math.isfinite(hz) or hz <= 0.0:
             raise ValueError('telemetry_hz must be finite and greater than zero')
@@ -259,8 +271,24 @@ class TeleoperationBackend(Node):
         messages.append(('tf_frames', self.tf_frames.snapshot()))
         messages.append(('teleoperation_status', self.robot.snapshot()['teleoperation']))
         messages.append(('arm_availability', self.arm_goals.availability()))
+        messages.append(('dependency_availability', self.dependency_availability()))
         messages.extend(self.arm_goals.initial_messages())
         return messages
+
+    def dependency_availability(self):
+        """Report current interface discovery and per-sensor receipt freshness."""
+        return {
+            'ik': self.ik_bridge.availability(),
+            'tf': self.tf_observation.availability(),
+            'pose_services': self.pose_saving.availability(),
+            'sensors': self.sensor_availability.snapshot(),
+        }
+
+    def _publish_dependency_availability(self):
+        availability = self.dependency_availability()
+        if availability != self._last_dependency_availability:
+            self._last_dependency_availability = availability
+            self.publish_event('dependency_availability', availability)
 
     def disconnect_owner(self, owner: object) -> None:
         """Cancel TF observations and revoke any trajectory supervision."""

@@ -13,6 +13,7 @@ from teleoperation_backend.robots.real_robot import (
     RobotnikTeleoperationRobot,
 )
 from teleoperation_backend import pad_config
+from teleoperation_backend.sensor_availability import SensorAvailability
 from teleoperation_backend.pad_config import load_pad_speed_limits
 from teleoperation_websocket.adapter import WebSocketAdapter
 from std_msgs.msg import Int32
@@ -547,6 +548,20 @@ def test_joint_state_feedback_is_reordered_to_hmi_order():
     assert snapshot['joint_names'] == expected_names
     assert snapshot['positions'] == [3.0, 2.0, 1.0, 4.0, 5.0, 6.0]
     assert snapshot['velocities'] == [30.0, 20.0, 10.0, 40.0, 50.0, 60.0]
+
+
+def test_only_complete_joint_state_feedback_marks_stream_available():
+    node = FakeNode()
+    monitor = SensorAvailability(5.0)
+    RobotnikTeleoperationRobot(
+        node, 0.5, '/joint_states', parameter_client=FakeParameterClient(),
+        sensor_availability=monitor,
+    )
+    callback = node.subscriptions['/joint_states']
+    callback(SimpleNamespace(name=['other'], position=[0.1], velocity=[]))
+    assert not monitor.snapshot()['joint_states']['available']
+    callback(SimpleNamespace(name=ROBOT_JOINT_NAMES, position=[0.1] * 6, velocity=[]))
+    assert monitor.snapshot()['joint_states']['available']
 
 
 def test_real_websocket_telemetry_uses_robot_joint_names(monkeypatch):

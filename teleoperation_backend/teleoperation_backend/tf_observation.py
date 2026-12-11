@@ -35,10 +35,21 @@ class TfObservationBridge:
 
     def __init__(self, node, publish_event, action_name, action_client=None):
         self._publish_event = publish_event
+        self._action_name = action_name
         self._client = action_client if action_client is not None else ActionClient(
             node, ObserveTransform, action_name)
         self._lock = threading.Lock()
         self._observations = {}
+
+    def availability(self):
+        available = self._client.server_is_ready()
+        return {
+            'available': available,
+            'error': None if available else {
+                'code': 'tf_unavailable',
+                'message': f'TF observation action server is unavailable: {self._action_name}',
+            },
+        }
 
     @staticmethod
     def _rejected(code, message):

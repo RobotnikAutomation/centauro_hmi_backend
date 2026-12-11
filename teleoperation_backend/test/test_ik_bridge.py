@@ -87,6 +87,42 @@ class FakeTfObservation:
 POSE = {'pose': {'position': [0.4, 0.0, 0.5], 'orientation': [0.0, 2.0, 0.0, 0.0]}}
 
 
+def test_ik_availability_tracks_action_server():
+    bridge, client, _, _ = make_bridge(ready=False)
+    assert bridge.availability()['error']['code'] == 'ik_unavailable'
+    assert '/robot/follow_tcp_target' in bridge.availability()['error']['message']
+    client.ready = True
+    assert bridge.availability() == {'available': True, 'error': None}
+
+
+def test_ik_server_loss_rejects_targets_even_if_goal_was_active():
+    bridge, client, broadcaster, _ = make_bridge()
+    assert bridge.command(POSE)['accepted']
+    client.ready = False
+    result = bridge.command(POSE)
+    assert result['error']['code'] == 'ik_unavailable'
+    assert len(broadcaster.transforms) == 1
+    assert client.goal_handle.canceled
+    client.ready = True
+    assert bridge.command(POSE)['accepted']
+    assert len(client.goals) == 2
+
+
+def test_ik_late_goal_acceptance_is_cancelled_after_disconnect():
+    bridge, client, _, events = make_bridge()
+    pending = PendingFuture()
+    client.send_goal_async = lambda goal, feedback_callback: pending
+    assert bridge.command(POSE)['accepted']
+    client.ready = False
+    assert not bridge.availability()['available']
+    client.ready = True
+    pending.callback(FakeFuture(client.goal_handle))
+    assert client.goal_handle.canceled
+    assert bridge._goal_handle is None
+    assert not bridge._goal_pending
+    assert events == []
+
+
 def test_parse_target_pose_normalizes_quaternion_and_uses_default_frame():
     frame_id, position, orientation = parse_target_pose(POSE, 'robot_arm_base_link')
     assert frame_id == 'robot_arm_base_link'
@@ -124,7 +160,7 @@ def test_target_rejected_when_server_unavailable():
     result = bridge.command(POSE)
 
     assert result['error']['code'] == 'ik_unavailable'
-    assert len(broadcaster.transforms) == 1
+    assert broadcaster.transforms == []
 
 
 def test_reset_uses_current_tcp_pose_as_cartesian_target():

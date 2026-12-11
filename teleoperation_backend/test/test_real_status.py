@@ -1,9 +1,39 @@
 import threading
 
+import pytest
 from rclpy.qos import DurabilityPolicy
 from robotnik_battery_msgs.msg import BatteryStatus
 
 from teleoperation_backend.real_status import RealStatusBridge
+from teleoperation_backend.sensor_availability import SensorAvailability
+
+
+@pytest.mark.parametrize('timeout', [0, -1, True, float('nan'), float('inf')])
+def test_sensor_freshness_requires_positive_finite_timeout(timeout):
+    with pytest.raises(ValueError, match='sensor_freshness_timeout_sec'):
+        SensorAvailability(timeout)
+
+
+def test_sensor_freshness_tracks_each_stream_and_monotonic_timeout(monkeypatch):
+    clock = [10.0]
+    monkeypatch.setattr(
+        'teleoperation_backend.sensor_availability.time.monotonic', lambda: clock[0],
+    )
+    monitor = SensorAvailability(5.0)
+    monitor.register('camera.front', '/front')
+    monitor.register('scans', '/scan')
+    assert monitor.snapshot()['camera.front']['error']['message'].endswith('no message received')
+    monitor.received('camera.front')
+    clock[0] += 5.0
+    assert monitor.snapshot()['camera.front']['available']
+    assert not monitor.snapshot()['scans']['available']
+    clock[0] += 0.01
+    status = monitor.snapshot()
+    assert status['camera.front']['error']['code'] == 'sensor_unavailable'
+    assert status['camera.front']['error']['message'].endswith('message stream is stale')
+    monitor.received('camera.front')
+    assert monitor.snapshot()['camera.front']['available']
+    assert not monitor.snapshot()['scans']['available']
 
 
 def test_latched_arm_status_topics_request_transient_local_qos():
@@ -68,6 +98,7 @@ def test_parse_image_streams_rejects_duplicate_names():
 def test_image_payload_includes_raw_data_and_stream_metadata():
     bridge = RealStatusBridge.__new__(RealStatusBridge)
     bridge._lock = threading.Lock()
+    bridge._sensor_availability = None
     bridge._battery = None
     bridge._status = {}
     bridge._images = {'front': None}
@@ -103,6 +134,7 @@ def test_image_payload_includes_raw_data_and_stream_metadata():
 def test_battery_level_is_forwarded_as_battery_percentage():
     bridge = RealStatusBridge.__new__(RealStatusBridge)
     bridge._lock = threading.Lock()
+    bridge._sensor_availability = None
     bridge._battery = None
     bridge._status = {}
     bridge._images = {}
@@ -118,3 +150,16 @@ def test_battery_level_is_forwarded_as_battery_percentage():
 
     assert robot_status['battery_percentage'] == 73.5
     assert robot_status['battery']['voltage'] == 24.0
+
+
+def test_battery_messages_update_sensor_freshness():
+    class FakeNode:
+        def create_subscription(self, message_type, topic, callback, qos):
+            return callback
+
+    monitor = SensorAvailability(5.0)
+    status_topics = {parameter: f'/{name}' for name, _, parameter in RealStatusBridge.STATUS_TOPICS}
+    bridge = RealStatusBridge(FakeNode(), [], '/battery', status_topics, monitor)
+    assert not monitor.snapshot()['battery']['available']
+    bridge._battery_callback(BatteryStatus())
+    assert monitor.snapshot()['battery']['available']

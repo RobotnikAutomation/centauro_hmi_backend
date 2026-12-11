@@ -37,6 +37,15 @@ def make_bridge(ready=True, pending=False):
 PAYLOAD = {'reference_frame': 'base', 'observed_frame': 'tool'}
 
 
+def test_tf_availability_tracks_action_server_without_gating_cancellation():
+    bridge, client, _, _, _ = make_bridge(ready=False)
+    assert bridge.availability()['error']['code'] == 'tf_unavailable'
+    assert '/observe_transform' in bridge.availability()['error']['message']
+    assert bridge.cancel({'observation_id': 'missing'})['error']['code'] == 'unknown_tf_observation'
+    client.server_is_ready.return_value = True
+    assert bridge.availability() == {'available': True, 'error': None}
+
+
 @pytest.mark.parametrize('extra', [
     {'reference_frame': ''}, {'reference_frame': 3}, {'observed_frame': None},
     {'observed_frame': '/tool'}, {'observed_frame': 'two frames'},

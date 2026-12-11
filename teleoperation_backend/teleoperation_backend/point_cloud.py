@@ -59,8 +59,9 @@ def point_cloud_payload(cloud: PointCloud2, topic: str, source: str) -> dict:
 class LivePointCloudBridge:
     """Keep the newest live cloud per source until the next telemetry tick."""
 
-    def __init__(self, node, scans_topic, pointcloud_topic):
+    def __init__(self, node, scans_topic, pointcloud_topic, sensor_availability=None):
         self._lock = threading.Lock()
+        self._sensor_availability = sensor_availability
         self._frames = {}
         self._sequences = {}
         self._subscriptions = []
@@ -69,6 +70,8 @@ class LivePointCloudBridge:
             ('pointcloud', pointcloud_topic, PointCloud2),
         ):
             if topic:
+                if sensor_availability is not None:
+                    sensor_availability.register(source, topic)
                 self._sequences[source] = 0
                 self._subscriptions.append(node.create_subscription(
                     message_type, topic,
@@ -84,6 +87,8 @@ class LivePointCloudBridge:
             self._sequences[source] += 1
             payload['sequence'] = self._sequences[source]
             self._frames[source] = payload
+        if self._sensor_availability is not None:
+            self._sensor_availability.received(source)
 
     def snapshot(self):
         with self._lock:

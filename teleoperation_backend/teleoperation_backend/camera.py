@@ -11,13 +11,16 @@ FRONT_CAMERA_TOPIC = '/robot/front_rgbd_camera/color/image_raw'
 class ImageStreamBridge:
     """Caches the latest frame per topic, dropping frames between snapshots."""
 
-    def __init__(self, node, image_streams):
+    def __init__(self, node, image_streams, sensor_availability=None):
         self._lock = threading.Lock()
+        self._sensor_availability = sensor_availability
         self._images = {}
         self._image_sequences = {}
         self._published_image_sequences = {}
         self._image_subscriptions = []
         for stream_id, topic in self.parse_image_streams(image_streams):
+            if sensor_availability is not None:
+                sensor_availability.register(f'camera.{stream_id}', topic)
             self._images[stream_id] = None
             self._image_sequences[stream_id] = 0
             self._published_image_sequences[stream_id] = 0
@@ -65,6 +68,8 @@ class ImageStreamBridge:
         with self._lock:
             self._images[stream_id] = payload
             self._image_sequences[stream_id] += 1
+        if self._sensor_availability is not None:
+            self._sensor_availability.received(f'camera.{stream_id}')
 
     def _take_images_locked(self):
         images = []

@@ -1,4 +1,5 @@
 import math
+from functools import partial
 import threading
 import time
 
@@ -48,11 +49,35 @@ class CartesianIkBridge:
             from tf2_ros import TransformBroadcaster
             tf_broadcaster = TransformBroadcaster(node)
         self._client = action_client
+        self._action_name = action_name
         self._tf_broadcaster = tf_broadcaster
         self._lock = threading.Lock()
         self._goal_handle = None
         self._goal_pending = False
+        self._goal_generation = 0
         self._last_target = 0.0
+
+    def availability(self):
+        available = self._client.server_is_ready()
+        if not available:
+            with self._lock:
+                goal_handle = self._goal_handle
+                if goal_handle is not None or self._goal_pending:
+                    self._goal_generation += 1
+                    self._goal_handle = None
+                    self._goal_pending = False
+            if goal_handle is not None:
+                try:
+                    goal_handle.cancel_goal_async()
+                except RuntimeError as exc:
+                    self.node.get_logger().warning(f'Could not cancel lost IK goal: {exc}')
+        return {
+            'available': available,
+            'error': None if available else {
+                'code': 'ik_unavailable',
+                'message': f'IK action server is unavailable: {self._action_name}',
+            },
+        }
 
     @staticmethod
     def _rejected(code, message):
@@ -64,6 +89,8 @@ class CartesianIkBridge:
         except (TypeError, ValueError) as exc:
             return self._rejected('invalid_cartesian_target', str(exc))
 
+        if not self.availability()['available']:
+            return self._rejected('ik_unavailable', 'IK action server is not available')
         transform = TransformStamped()
         transform.header.stamp = self.node.get_clock().now().to_msg()
         transform.header.frame_id = frame_id
@@ -81,15 +108,23 @@ class CartesianIkBridge:
             self._last_target = time.monotonic()
             if self._goal_handle is not None or self._goal_pending:
                 return {'accepted': True}
-            if not self._client.server_is_ready():
-                return self._rejected('ik_unavailable', 'IK action server is not available')
             self._goal_pending = True
+            self._goal_generation += 1
+            generation = self._goal_generation
 
         goal = FollowTcpTarget.Goal()
         goal.target_frame = self.target_frame
         goal.continuous = True
-        future = self._client.send_goal_async(goal, feedback_callback=self._feedback_callback)
-        future.add_done_callback(self._goal_response_callback)
+        try:
+            future = self._client.send_goal_async(
+                goal, feedback_callback=partial(self._feedback_callback, generation),
+            )
+        except RuntimeError as exc:
+            with self._lock:
+                if generation == self._goal_generation:
+                    self._goal_pending = False
+            return self._rejected('ik_unavailable', str(exc))
+        future.add_done_callback(partial(self._goal_response_callback, generation))
         return {'accepted': True}
 
     def reset_to_current_tcp(self, tf_observation, request_id=None):
@@ -148,24 +183,40 @@ class CartesianIkBridge:
             self._goal_handle = None
         goal_handle.cancel_goal_async()
 
-    def _goal_response_callback(self, future):
+    def _goal_response_callback(self, generation, future):
         try:
             goal_handle = future.result()
         except Exception as exc:
             goal_handle, error = None, str(exc)
         else:
             error = 'IK goal rejected'
+        self.availability()
         with self._lock:
-            self._goal_pending = False
-            if goal_handle is None or not goal_handle.accepted:
-                self.publish_event('ik_solution', {'final': True, 'success': False, 'message': error})
-                return
-            self._goal_handle = goal_handle
+            stale = generation != self._goal_generation
+            if not stale:
+                self._goal_pending = False
+                if goal_handle is not None and goal_handle.accepted:
+                    self._goal_handle = goal_handle
+        if stale:
+            if goal_handle is not None and goal_handle.accepted:
+                try:
+                    goal_handle.cancel_goal_async()
+                except RuntimeError as exc:
+                    self.node.get_logger().warning(f'Could not cancel obsolete IK goal: {exc}')
+            return
+        if goal_handle is None or not goal_handle.accepted:
+            self.publish_event('ik_solution', {'final': True, 'success': False, 'message': error})
+            return
         goal_handle.get_result_async().add_done_callback(
-            lambda result_future: self._result_callback(goal_handle, result_future)
+            lambda result_future: self._result_callback(generation, goal_handle, result_future)
         )
 
-    def _feedback_callback(self, feedback_msg):
+    def _feedback_callback(self, generation, feedback_msg):
+        if not self.availability()['available']:
+            return
+        with self._lock:
+            if generation != self._goal_generation:
+                return
         feedback = feedback_msg.feedback
         self.publish_event('ik_solution', {
             'final': False,
@@ -176,8 +227,12 @@ class CartesianIkBridge:
             'joint_delta_norm': feedback.joint_delta_norm,
         })
 
-    def _result_callback(self, goal_handle, future):
+    def _result_callback(self, generation, goal_handle, future):
+        if not self.availability()['available']:
+            return
         with self._lock:
+            if generation != self._goal_generation:
+                return
             if self._goal_handle is goal_handle:
                 self._goal_handle = None
         result = future.result().result

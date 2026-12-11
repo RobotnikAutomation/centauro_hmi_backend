@@ -18,6 +18,10 @@ class PoseSavingBridge:
         self._list_client = node.create_client(GetListOfPoses, list_service_name)
         self._get_client = node.create_client(GetPose, get_service_name)
         self._remove_client = node.create_client(RemovePose, remove_service_name)
+        self._service_names = {
+            'save': service_name, 'list': list_service_name,
+            'get': get_service_name, 'remove': remove_service_name,
+        }
         self._timeout_sec = timeout_sec
         self._lock = threading.Lock()
         self._pending = {}
@@ -25,6 +29,24 @@ class PoseSavingBridge:
         self._pending_gets = {}
         self._pending_removals = {}
         self._timer = node.create_timer(0.1, self._expire)
+
+    def availability(self):
+        services = {}
+        for name, client, code in (
+            ('save', self._client, 'pose_saving_unavailable'),
+            ('list', self._list_client, 'pose_listing_unavailable'),
+            ('get', self._get_client, 'pose_retrieval_unavailable'),
+            ('remove', self._remove_client, 'pose_removal_unavailable'),
+        ):
+            available = client.service_is_ready()
+            services[name] = {
+                'available': available,
+                'error': None if available else {
+                    'code': code,
+                    'message': f'Pose {name} service is unavailable: {self._service_names[name]}',
+                },
+            }
+        return services
 
     @staticmethod
     def _rejected(code, message):

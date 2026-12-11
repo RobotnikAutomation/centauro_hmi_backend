@@ -3,6 +3,7 @@ teleoperation_backend:
     telemetry_hz: 20.0
     base_cmd_vel_hz: 100.0
     command_timeout_sec: 0.5
+    sensor_freshness_timeout_sec: 5.0
     robot.pad_config_package: robot_bringup
     robot.pad_config_directory: config/base/pad
     robot_model.package: teleoperation_backend

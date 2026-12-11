@@ -26,8 +26,10 @@ class RealStatusBridge(ImageStreamBridge):
     )
     LATCHED_STATUS_KEYS = {"robot_mode", "robot_program_running", "safety_mode"}
 
-    def __init__(self, node, image_streams, battery_topic, status_topics):
-        super().__init__(node, image_streams)
+    def __init__(self, node, image_streams, battery_topic, status_topics, sensor_availability=None):
+        super().__init__(node, image_streams, sensor_availability)
+        if sensor_availability is not None:
+            sensor_availability.register('battery', battery_topic)
         self._battery = None
         self._status = {}
         self._robot_status = None
@@ -81,6 +83,8 @@ class RealStatusBridge(ImageStreamBridge):
         battery = message_to_ordereddict(msg)
         with self._lock:
             self._battery = dict(battery)
+        if self._sensor_availability is not None:
+            self._sensor_availability.received('battery')
 
     def _status_callback(self, key, msg):
         status = message_to_ordereddict(msg)
